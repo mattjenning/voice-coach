@@ -63,8 +63,9 @@ export type Step = {
 /**
  * How long the countdown before a step lasts. On screen the field starts full of
  * yellow and empties over it (Matthew, 2026-11-25; three dots until then).
+ * Half a second since Matthew, 2026-12-09; a whole second until then.
  */
-export const COUNTDOWN_MS = 1000;
+export const COUNTDOWN_MS = 500;
 
 /**
  * A loudness step. "quiet" and "loud" listen to the singer's softest and
@@ -137,10 +138,26 @@ export type Slide = {
   tailMs: number;
 };
 
-/** Half a second on the first note, three seconds gliding, half a second on the last. */
-export const SLIDE_SHAPE = { leadMs: 500, glideMs: 3000, tailMs: 500 };
-/** A slide is harder to track than a held note, so "on the line" is twice as wide. */
+/**
+ * A slide glides from its very first moment, for three seconds, then holds
+ * the last note for half a second. Until 2026-12-09 it held its first note
+ * for half a second or more before moving; Matthew found that awkward and
+ * asked for slides that start straight away and slide more.
+ */
+export const SLIDE_SHAPE = { leadMs: 0, glideMs: 3000, tailMs: 500 };
+/** A run of notes or a song line is harder than a held note, so "on the line" is twice as wide. */
 export const SLIDE_TOLERANCE_CENTS = 50;
+/**
+ * A glide is harder still: it is followed about 15 cents less exactly than a
+ * still note (Dai and Dixon 2016). So on a glide, "on the line" is wider
+ * again (Matthew, 2026-12-09: "graded a little easier"; 50 cents until then).
+ */
+export const GLIDE_TOLERANCE_CENTS = 65;
+
+/** How close counts as on the line for this path: wider for a glide than for separate notes. */
+export function pathToleranceCents(path: Path): number {
+  return path.starts.length === 0 ? GLIDE_TOLERANCE_CENTS : SLIDE_TOLERANCE_CENTS;
+}
 /** On the line for this share of the slide counts as matched. */
 export const SLIDE_PASS_SCORE = 70;
 /** How long the app waits for the singer to start before giving up. */
@@ -166,15 +183,17 @@ export const NOTE_SETTLE_MS = 200;
  * little late, since each pitch reading takes a slice of sound. So a reading
  * is scored against wherever the glide was at any point in the last quarter
  * second, whichever is closest. Without this, a quick slide sung well scored
- * as off the line.
+ * as off the line. A third of a second since 2026-12-09 (a quarter until then).
  */
-export const SLIDE_LAG_MS = 250;
+export const SLIDE_LAG_MS = 350;
 /**
- * The first half second of a glide on cue is for finding its first note:
- * silence or a reading off the line is left out, and a reading already on it
- * counts. Reacting to the cue alone takes about a quarter second.
+ * The first 0.7 seconds of a glide on cue are for finding it: silence or a
+ * reading off the line is left out, and a reading already on it counts.
+ * Reacting to the cue alone takes about a quarter second, and since
+ * 2026-12-09 the glide is already moving when you come in (half a second
+ * until then, when it began on a held note).
  */
-export const SLIDE_START_MS = 500;
+export const SLIDE_START_MS = 700;
 
 export function slideMs(slide: Slide): number {
   return slide.leadMs + slide.glideMs + slide.tailMs;
@@ -593,7 +612,7 @@ function hearPath(run: Run, path: Path, hz: number | null, atMs: number): Run {
   let counted = !settling(path, tMs) && !(glide && tMs < SLIDE_START_MS);
   if (hz !== null) {
     const { midi: target, cents, octaves } = nearestOnPath(path, hz, tMs, glide ? SLIDE_LAG_MS : 0);
-    const inTune = Math.abs(cents) <= SLIDE_TOLERANCE_CENTS;
+    const inTune = Math.abs(cents) <= pathToleranceCents(path);
     reading = { cents, octaves, inTune };
     counted = counted || inTune;
     if (inTune) slideOnLine++;

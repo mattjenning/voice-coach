@@ -6,7 +6,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing, Type } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import {
-  SLIDE_TOLERANCE_CENTS,
+  pathToleranceCents,
   VOLUME_TOLERANCE,
   countdownShare,
   stepPath,
@@ -277,7 +277,7 @@ function PathField({ run, path, countdown }: { run: Run; path: Path; countdown: 
             style={[
               styles.trailDot,
               {
-                backgroundColor: off <= SLIDE_TOLERANCE_CENTS ? theme.onTune : theme.voice,
+                backgroundColor: off <= pathToleranceCents(path) ? theme.onTune : theme.voice,
                 left: percent(point.tMs / total),
                 bottom: up(point.midi),
               },

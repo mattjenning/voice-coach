@@ -4,7 +4,7 @@
  *
  * It is a phrase, like a line of a song, so it is played, drawn and scored
  * the same way: the share of the time the voice is on the right note. Like
- * Slide mode, the singer's turn starts on cue after a one-second countdown.
+ * Slide mode, the singer's turn starts on cue after a half-second countdown.
  *
  * Every tune is a complete phrase in the major key of the starting note
  * (Matthew, 2026-11-25: "every phrase should be a complete western musical

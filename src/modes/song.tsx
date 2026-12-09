@@ -6,14 +6,17 @@ import { ReportCard } from '@/components/report-card';
 import { ThemedText } from '@/components/themed-text';
 import { Button, Card, Label, Screen } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
-import { usePasses } from '@/hooks/use-passes';
+import { usePasses, useSongOctave } from '@/hooks/use-passes';
 import { modePages } from '@/hooks/mode-pages';
 import { useTheme } from '@/hooks/use-theme';
 import type { StepResult } from '@/lib/exercise';
+import { noteName } from '@/lib/notes';
 import {
   AMAZING_GRACE,
+  OCTAVES,
   PASSES_TO_MASTER,
   addPasses,
+  inOctave,
   isClean,
   lineStep,
   nextLine,
@@ -35,8 +38,8 @@ type View_ =
   | { name: 'singing'; line: number | null }
   | { name: 'result'; line: number | null; results: StepResult[] };
 
-/** The clean passes are read once for all the pages. */
-const useSongPasses = () => usePasses(SONG);
+/** The clean passes and the chosen octave are read once for all the pages. */
+const useSongPasses = () => ({ ...usePasses(SONG), ...useSongOctave(SONG) });
 
 export const SongPages = modePages<View_, ReturnType<typeof useSongPasses>>({ name: 'lines' }, useSongPasses);
 
@@ -62,8 +65,12 @@ function PassMarks({ count }: { count: number }) {
 export default function SongScreen() {
   const theme = useTheme();
   const { view, shared, push, replace, back, toFirst } = SongPages.usePage();
-  const { passes, save } = shared;
+  const { passes, save, octave, choose } = shared;
   const [erasing, setErasing] = useState(false);
+  /** The song in the chosen octave: what the app plays and draws. */
+  const song = inOctave(SONG, octave);
+  const notes = song.lines.flatMap((each) => each.notes.map((note) => note.midi));
+  const range = `${noteName(Math.min(...notes))} to ${noteName(Math.max(...notes))}`;
 
   /** Sing a line. From the list it opens on top; from a result it takes its place. */
   const sing = (line: number | null) => {
@@ -78,7 +85,7 @@ export default function SongScreen() {
         title={line === null ? SONG.title : `Line ${line + 1}`}
         subtitle={line === null ? 'All four lines, one after another.' : SONG.lines[line].words}>
         <ExercisePlayer
-          steps={line === null ? songSteps(SONG) : [lineStep(SONG, line)]}
+          steps={line === null ? songSteps(song) : [lineStep(song, line)]}
           onDone={(results) => {
             save(addPasses(passes, line ?? 0, results));
             replace({ name: 'result', line, results });
@@ -157,6 +164,26 @@ export default function SongScreen() {
       <Button primary label="Sing the whole song" onPress={() => sing(null)} />
 
       <Card>
+        <Label>Octave</Label>
+        <View style={styles.octaves}>
+          {OCTAVES.map((each) => (
+            <View key={each.octave} style={styles.octave}>
+              <Button
+                compact
+                label={each.label}
+                primary={each.octave === octave}
+                accessibilityLabel={`${each.label}${each.octave === octave ? ', chosen' : ''}`}
+                onPress={() => choose(each.octave)}
+              />
+            </View>
+          ))}
+        </View>
+        <ThemedText type="small" themeColor="textSecondary">
+          The app sings it from {range}. Clean passes count in any octave.
+        </ThemedText>
+      </Card>
+
+      <Card>
         <Label>{mastered ? 'Mastered' : 'How it works'}</Label>
         <ThemedText themeColor="textSecondary">
           Tap a line to practice it alone. A ring rides the tune while the app plays it. On your
@@ -205,6 +232,13 @@ const styles = StyleSheet.create({
   words: {
     fontSize: 22,
     lineHeight: 28,
+  },
+  octaves: {
+    flexDirection: 'row',
+    gap: Spacing.two,
+  },
+  octave: {
+    flex: 1,
   },
   marks: {
     flexDirection: 'row',

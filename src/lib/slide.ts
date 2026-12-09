@@ -12,6 +12,7 @@
 import { COUNTDOWN_MS, SLIDE_SHAPE, slideMs, slideStep, type Path, type Step } from './exercise.ts';
 import { midiToHz, noteName } from './notes.ts';
 import { MAJOR_SCALE } from './quick.ts';
+import { overtoneGains, voiceSample } from './timbre.ts';
 
 export type SlideOrder = 'up' | 'down' | 'random';
 export type Difficulty = 'easy' | 'medium' | 'hard';
@@ -19,15 +20,17 @@ export type Difficulty = 'easy' | 'medium' | 'hard';
 /**
  * What each difficulty allows. A "step" is one note of the scale, so three
  * steps from C is F. Harder slides travel further, and get longer to do it.
+ * Since 2026-12-09 every slide travels further (Matthew: "they need to slide
+ * more"): easy was one step only, medium one to three, hard three to five.
  */
 export const DIFFICULTY: Record<
   Difficulty,
   { minSteps: number; maxSteps: number; extraMs: number; turns: boolean }
 > = {
-  easy: { minSteps: 1, maxSteps: 1, extraMs: 0, turns: false },
-  medium: { minSteps: 1, maxSteps: 3, extraMs: 1000, turns: false },
-  /** Hard slides always travel at least three steps, and may change direction once. */
-  hard: { minSteps: 3, maxSteps: 5, extraMs: 2000, turns: true },
+  easy: { minSteps: 2, maxSteps: 3, extraMs: 0, turns: false },
+  medium: { minSteps: 3, maxSteps: 4, extraMs: 1000, turns: false },
+  /** Hard slides always travel at least four steps, and may change direction once. */
+  hard: { minSteps: 4, maxSteps: 6, extraMs: 2000, turns: true },
 };
 
 /** On hard, about this share of random slides turn round part way. */
@@ -39,20 +42,17 @@ const TURN_SHARE = 0.4;
  * feeling the same seven times over.
  */
 const SPEED_SPREAD = 0.75;
-/**
- * How long the first note is held before the glide, shortest and longest.
- * At least 0.6 seconds, so the singer lands the first note before it moves.
- */
-export const LEAD_MS = { least: 600, most: 1000 };
 
 /**
  * The seven slides of one set.
  *
  * Every slide starts somewhere different: "up" slides all rise and "down"
  * slides all fall, but no two slides in a row start on the same note. Each
- * one also glides at its own speed and holds its first note for its own time.
+ * one also glides at its own speed. None holds its first note: each starts
+ * gliding at once (Matthew, 2026-12-09; until then each held its first note
+ * for 0.6 to 1 second).
  *
- * Each slide starts on cue, after a one-second countdown, instead of waiting
+ * Each slide starts on cue, after a half-second countdown, instead of waiting
  * for the singer.
  *
  * `random` is a function that returns a number from 0 up to 1, like
@@ -70,14 +70,13 @@ export function slideSteps(
   const size = () => minSteps + Math.floor(random() * (maxSteps - minSteps + 1));
   const pick = (count: number) => Math.floor(random() * count);
 
-  /** One slide, with a fresh speed and lead-in. */
+  /** One slide, with a fresh speed. */
   const make = (from: number, to: number, via?: number): Step => {
     const speed = SPEED_SPREAD + random() * (1 / SPEED_SPREAD - SPEED_SPREAD);
     const step = slideStep(scale[from], scale[to], via === undefined ? undefined : scale[via]);
     const slide = step.slide!;
     // Whole tenths of a second, so the numbers stay tidy.
     slide.glideMs = Math.round(((SLIDE_SHAPE.glideMs + extraMs) * speed) / 100) * 100;
-    slide.leadMs = LEAD_MS.least + Math.round((random() * (LEAD_MS.most - LEAD_MS.least)) / 100) * 100;
     return { ...step, listenMs: slideMs(slide) + 1000, countdownMs: COUNTDOWN_MS, onCue: true };
   };
 
@@ -122,8 +121,6 @@ export function stepLabel(step: Step): string {
   return `${noteName(step.midi)} → ${turn}${noteName(step.slide.toMidi)}`;
 }
 
-const OVERTONES = [1, 0.71, 0.58, 0.5, 0.45, 0.41, 0.38, 0.35];
-
 /**
  * The sound of a slide or a phrase, as samples from -1 to 1.
  *
@@ -131,26 +128,26 @@ const OVERTONES = [1, 0.71, 0.58, 0.5, 0.45, 0.41, 0.38, 0.35];
  * by a little more or less than the last. Adding those small moves up, and
  * not restarting the wave at each pitch, is what keeps a glide smooth. Where
  * a new note of a phrase begins, the sound dips for an instant, the way a
- * singer's does between notes.
+ * singer's does between notes. It has the same voice as the held notes (see
+ * timbre.ts); the overtones are worked out afresh every few milliseconds as
+ * the pitch moves.
  */
 export function pathSound(path: Path, sampleRate: number): Float32Array {
   const count = Math.round((path.totalMs / 1000) * sampleRate);
   const out = new Float32Array(count);
-  const fadeIn = 0.03 * sampleRate;
+  const fadeIn = 0.06 * sampleRate;
   const fadeOut = 0.15 * sampleRate;
   const dip = 0.025 * sampleRate;
   const starts = path.starts.slice(1).map((ms) => Math.round((ms / 1000) * sampleRate));
   let nextStart = 0;
   let phase = 0;
   let loudest = 0;
+  let gains: number[] = [];
   for (let i = 0; i < count; i++) {
     const hz = midiToHz(path.midiAt((i / sampleRate) * 1000));
     phase += (2 * Math.PI * hz) / sampleRate;
-    let sample = 0;
-    for (let k = 0; k < OVERTONES.length; k++) {
-      // Leave out overtones too high for this sample rate to carry.
-      if (hz * (k + 1) < sampleRate / 2) sample += OVERTONES[k] * Math.sin(phase * (k + 1));
-    }
+    if (i % 64 === 0) gains = overtoneGains(hz, sampleRate);
+    const sample = voiceSample(phase, gains);
     while (nextStart < starts.length && i > starts[nextStart] + dip) nextStart++;
     const toNext = nextStart < starts.length ? Math.abs(i - starts[nextStart]) : dip;
     const fade = Math.min(1, i / fadeIn, (count - i) / fadeOut, 0.15 + (0.85 * toNext) / dip);

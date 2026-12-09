@@ -47,6 +47,34 @@ export const AMAZING_GRACE: Song = {
   ],
 };
 
+/**
+ * Which octave to sing a song in: 0 as written, -1 an octave lower (Matthew,
+ * 2026-12-09). Amazing Grace is written from D4 to D5, which sits high for
+ * most men; an octave lower it runs D3 to D4.
+ */
+export type Octave = -1 | 0;
+export const OCTAVES: { octave: Octave; label: string }[] = [
+  { octave: 0, label: 'As written' },
+  { octave: -1, label: 'An octave lower' },
+];
+
+/** The same song moved down by whole octaves. Its lines keep their words and timing. */
+export function inOctave(song: Song, octave: Octave): Song {
+  if (octave === 0) return song;
+  return {
+    ...song,
+    lines: song.lines.map((each) => ({
+      words: each.words,
+      notes: each.notes.map((note) => ({ midi: note.midi + 12 * octave, ms: note.ms })),
+    })),
+  };
+}
+
+/** Read a saved octave back. Anything missing or strange means as written. */
+export function parseOctave(text: string | null): Octave {
+  return text === '-1' ? -1 : 0;
+}
+
 /** One line of a song as a step. Its name on screen is "Line 2" and so on. */
 export function lineStep(song: Song, index: number): Step {
   return phraseStep(`Line ${index + 1}`, song.lines[index].notes);

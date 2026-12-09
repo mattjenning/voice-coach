@@ -5,39 +5,53 @@
  * It writes assets/tones/<note number>.wav and src/data/tones.ts, the list
  * the app reads. Both are generated. Change this script, not those files.
  *
- * Each tone is the note plus seven overtones, nearly as loud as the note
- * itself. A phone speaker cannot play low notes: it is silent below about
- * 300 Hz, and C3 is 131 Hz. The ear works out the pitch from the overtones
- * alone, so a tone rich in them stays audible and still sounds like C3.
+ * Each tone is a soft sung "oh", made in src/lib/timbre.ts (Matthew,
+ * 2026-12-09; until then the note plus seven overtones nearly as loud as
+ * itself, which sounded buzzy). It swells in over a tenth of a second, and
+ * after half a second gains a slight, slow wobble of 6 cents, the way a held
+ * sung note does; the wobble is centered, so the pitch heard stays exact.
+ * A phone speaker cannot play low notes: it is silent below about 300 Hz.
+ * The voice's color keeps a low note's overtones near 450 Hz strong, so the
+ * ear still hears the note.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 
 import { midiToHz, noteName } from '../src/lib/notes.ts';
 import { HIGHEST_TONE, LOWEST_TONE } from '../src/lib/exercise.ts';
+import { overtoneGains, voiceSample } from '../src/lib/timbre.ts';
 import { writeWav } from '../src/lib/wav.ts';
 
 const LOWEST = LOWEST_TONE;
 const HIGHEST = HIGHEST_TONE;
 const RATE = 12_000;
 const SECONDS = 3;
-const OVERTONES = [1, 0.71, 0.58, 0.5, 0.45, 0.41, 0.38, 0.35];
 /** The loudest sample in every tone, where 1 is the most a file can hold. */
 const PEAK = 0.9;
-const FADE_IN = 0.03;
-const FADE_OUT = 0.3;
+const FADE_IN = 0.1;
+const FADE_OUT = 0.4;
+/** The wobble: how fast, how wide in cents, and when it begins. */
+const VIBRATO = { hz: 5, cents: 6, startS: 0.5, rampS: 0.5 };
+
+/** 0 to 1 along a gentle S-curve. */
+function smooth(x: number): number {
+  const t = Math.min(1, Math.max(0, x));
+  return t * t * (3 - 2 * t);
+}
 
 function tone(hz: number): Float32Array {
   const count = Math.round(RATE * SECONDS);
   const out = new Float32Array(count);
   let loudest = 0;
+  const gains = overtoneGains(hz, RATE);
+  let phase = 0;
   for (let i = 0; i < count; i++) {
     const seconds = i / RATE;
-    let sample = 0;
-    for (let k = 0; k < OVERTONES.length; k++) {
-      sample += OVERTONES[k] * Math.sin(2 * Math.PI * hz * (k + 1) * seconds);
-    }
-    const fade = Math.min(1, seconds / FADE_IN, (SECONDS - seconds) / FADE_OUT);
-    out[i] = sample * fade;
+    const depth = Math.min(1, Math.max(0, (seconds - VIBRATO.startS) / VIBRATO.rampS));
+    const cents = depth * VIBRATO.cents * Math.sin(2 * Math.PI * VIBRATO.hz * seconds);
+    phase += (2 * Math.PI * hz * 2 ** (cents / 1200)) / RATE;
+    // Ease in and out along a curve, not a straight line, so neither end clicks.
+    const fade = Math.min(1, smooth(seconds / FADE_IN), smooth((SECONDS - seconds) / FADE_OUT));
+    out[i] = voiceSample(phase, gains) * fade;
     loudest = Math.max(loudest, Math.abs(out[i]));
   }
   for (let i = 0; i < count; i++) out[i] = (out[i] * PEAK) / loudest;

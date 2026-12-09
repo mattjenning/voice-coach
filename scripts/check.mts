@@ -3,6 +3,7 @@
  * Run with: node scripts/check.mts
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { ANALYSIS_RATE, Framer, firstChannel, thinningFactor } from '../src/lib/frames.ts';
 import {
@@ -39,6 +40,10 @@ import {
   slideStep,
   stepPath,
   volumeSteps,
+  GLIDE_TOLERANCE_CENTS,
+  SLIDE_TOLERANCE_CENTS,
+  pathToleranceCents,
+  phraseStep,
   COUNTDOWN_MS,
   countdownShare,
   runReducer,
@@ -81,18 +86,22 @@ import {
 import { voiceStart } from '../src/lib/quick.ts';
 import {
   AMAZING_GRACE,
+  OCTAVES,
   PASSES_TO_MASTER,
   addPasses,
+  inOctave,
   isClean,
   lineMastered,
   lineStep,
   nextLine,
   noPasses,
+  parseOctave,
   parsePasses,
   songMastered,
   songSteps,
 } from '../src/lib/song.ts';
 import { readWav, writeWav } from '../src/lib/wav.ts';
+import { overtoneGains } from '../src/lib/timbre.ts';
 
 /** A repeatable stand-in for Math.random, so a failing check fails every time. */
 function seeded(seed: number): () => number {
@@ -440,10 +449,10 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   const step = slideStep(60, 62); // C4 gliding up to D4
   const slide = step.slide!;
   const total = slideMs(slide);
-  assert.equal(total, 4000);
+  assert.equal(total, 3500);
+  assert.equal(SLIDE_SHAPE.leadMs, 0, 'a slide glides from its first moment');
   assert.equal(slideMidiAt(60, slide, 0), 60);
-  assert.equal(slideMidiAt(60, slide, SLIDE_SHAPE.leadMs), 60);
-  assert.equal(slideMidiAt(60, slide, 2000), 61, 'half way through the glide is half way between');
+  assert.equal(slideMidiAt(60, slide, 1500), 61, 'half way through the glide is half way between');
   assert.equal(slideMidiAt(60, slide, total), 62);
   assert.equal(stepLabel(step), 'C4 → D4');
   assert.equal(stepLabel(noteStep(60)), 'C4');
@@ -482,7 +491,7 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   assert.ok((stuck.results[0].closestCents ?? 0) > 50);
 
   // Singing the slide well, then stopping half way.
-  const halfway = follow(100, (t) => (t <= 2000 ? slideMidiAt(60, slide, t) : null));
+  const halfway = follow(100, (t) => (t <= 1750 ? slideMidiAt(60, slide, t) : null));
   const halfScore = halfway.results[0].score ?? -1;
   assert.ok(halfScore > 45 && halfScore < 60, `stopping half way scored ${halfScore}`);
 
@@ -492,11 +501,10 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   assert.equal(summarize(silent.results).score, 0);
 
   // A quick slide on cue, the way Slide mode and Today's practice run them:
-  // five scale steps (nine half steps) up in about 3.75 seconds.
+  // five scale steps (nine half steps) up in about 3.75 seconds, gliding from the cue.
   {
     const quick: Step = { ...slideStep(60, 69), countdownMs: 1000, onCue: true };
     quick.slide!.glideMs = 3700;
-    quick.slide!.leadMs = 600;
     quick.listenMs = slideMs(quick.slide!) + 1000;
     /** The cue is at 1000. Start `startAfter` later, and trail the tone by `lagMs`. */
     const sing = (startAfter: number, lagMs: number) => {
@@ -544,7 +552,7 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
         assert.ok(new Set(set.map((each) => each.midi)).size >= 3, `${order} ${level}: varied starts`);
         for (const each of set) {
           assert.equal(each.onCue, true, 'slides start on cue');
-          assert.equal(each.countdownMs, COUNTDOWN_MS, 'after a one-second countdown');
+          assert.equal(each.countdownMs, COUNTDOWN_MS, 'after the countdown');
         }
       }
     }
@@ -568,13 +576,13 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   const arch = slideStep(60, 60, 64);
   const archSlide = arch.slide!;
   assert.equal(stepLabel(arch), 'C4 → E4 → C4');
-  assert.equal(slideMidiAt(60, archSlide, 500), 60);
-  assert.equal(slideMidiAt(60, archSlide, 1250), 62, 'half way up');
-  assert.equal(slideMidiAt(60, archSlide, 2000), 64, 'the turn, half way through the glide');
-  assert.equal(slideMidiAt(60, archSlide, 2750), 62, 'half way back down');
-  assert.equal(slideMidiAt(60, archSlide, 4000), 60);
+  assert.equal(slideMidiAt(60, archSlide, 0), 60);
+  assert.equal(slideMidiAt(60, archSlide, 750), 62, 'half way up');
+  assert.equal(slideMidiAt(60, archSlide, 1500), 64, 'the turn, half way through the glide');
+  assert.equal(slideMidiAt(60, archSlide, 2250), 62, 'half way back down');
+  assert.equal(slideMidiAt(60, archSlide, 3500), 60);
   const archSound = trackPitch(pathSound(stepPath(arch)!, 12_000), 12_000).points;
-  const top = archSound.find((point) => point.atMs >= 2000)?.hz ?? 0;
+  const top = archSound.find((point) => point.atMs >= 1500)?.hz ?? 0;
   assert.ok(Math.abs(centsBetween(top, midiToHz(64))) < 25, 'the sound peaks on E4');
   let archRun = runReducer(NO_RUN, { type: 'start', steps: [arch] });
   archRun = runReducer(archRun, { type: 'listen', atMs: 0 });
@@ -586,7 +594,7 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   let stayedUp = runReducer(NO_RUN, { type: 'start', steps: [arch] });
   stayedUp = runReducer(stayedUp, { type: 'listen', atMs: 0 });
   for (let at = 100; stayedUp.phase === 'listening'; at += 100) {
-    stayedUp = hear(stayedUp, hzOf(slideMidiAt(60, archSlide, Math.min(at - 100, 2000))), at);
+    stayedUp = hear(stayedUp, hzOf(slideMidiAt(60, archSlide, Math.min(at - 100, 1500))), at);
   }
   const stayedScore = stayedUp.results[0].score ?? -1;
   assert.ok(stayedScore > 50 && stayedScore < 70, `staying at the top scored ${stayedScore}`);
@@ -600,7 +608,6 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
     let longest = 0;
     let shortest = 99;
     const glides = new Set<number>();
-    const leads = new Set<number>();
     for (const order of ['up', 'down', 'random'] as const) {
       for (let seed = 1; seed <= 30; seed++) {
         const set = slideSteps(48, order, level, seeded(seed));
@@ -618,9 +625,8 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
             each.slide!.glideMs >= usual * 0.74 && each.slide!.glideMs <= usual * 1.34,
             `${level} glide of ${each.slide!.glideMs} ms is near ${usual}`,
           );
-          assert.ok(each.slide!.leadMs >= 600 && each.slide!.leadMs <= 1000);
+          assert.equal(each.slide!.leadMs, 0, 'every slide starts gliding at once');
           glides.add(each.slide!.glideMs);
-          leads.add(each.slide!.leadMs);
           longest = Math.max(longest, travelled);
           shortest = Math.min(shortest, travelled);
           if (each.slide!.viaMidi !== undefined) {
@@ -643,7 +649,6 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
     if (rule.turns) assert.ok(uneven > 10, 'many turning slides come back a different distance');
     assert.equal(turning > 0, rule.turns, `${level} ${rule.turns ? 'has' : 'has no'} turning slides`);
     assert.ok(glides.size >= 8, `${level} slides glide at many speeds (${glides.size})`);
-    assert.ok(leads.size >= 5, `${level} slides hold their first note for different times`);
   }
   // On average, harder slides still take longer.
   const average = (level: 'easy' | 'medium' | 'hard') => {
@@ -679,17 +684,45 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
 
   // The sound of a slide really starts on one note and ends on the other.
   const sound = pathSound(stepPath(step)!, 12_000);
-  assert.equal(sound.length, 48_000);
+  assert.equal(sound.length, 42_000);
   const heard = trackPitch(sound, 12_000).points.filter((point) => point.hz !== null);
   const first = heard[2].hz ?? 0;
   const last = heard[heard.length - 3].hz ?? 0;
   assert.ok(Math.abs(centsBetween(first, midiToHz(60))) < 10, 'starts on C4');
   assert.ok(Math.abs(centsBetween(last, midiToHz(62))) < 10, 'ends on D4');
-  const middle = heard.find((point) => point.atMs >= 2000)?.hz ?? 0;
+  const middle = heard.find((point) => point.atMs >= 1500)?.hz ?? 0;
   assert.ok(Math.abs(centsBetween(middle, midiToHz(61))) < 25, 'and passes through the middle');
   let peak = 0;
   for (const value of sound) peak = Math.max(peak, Math.abs(value));
   assert.ok(Math.abs(peak - 0.9) < 0.001);
+}
+
+// --- Slides are graded a little easier than separate notes (2026-12-09) ------
+
+{
+  assert.equal(COUNTDOWN_MS, 500, 'the countdown lasts half a second');
+  const glide = slideStep(60, 64);
+  const run = phraseStep('Run', [{ midi: 60, ms: 1500 }, { midi: 64, ms: 2000 }]);
+  assert.equal(pathToleranceCents(stepPath(glide)!), GLIDE_TOLERANCE_CENTS);
+  assert.equal(pathToleranceCents(stepPath(run)!), SLIDE_TOLERANCE_CENTS);
+  assert.ok(GLIDE_TOLERANCE_CENTS > SLIDE_TOLERANCE_CENTS);
+  /** Sing along a step, `offCents` sharp throughout, trailing it by `lagMs`. */
+  const sing = (step: Step, offCents: number, lagMs: number) => {
+    const path = stepPath(step)!;
+    let r = runReducer(NO_RUN, { type: 'start', steps: [{ ...step, onCue: true }] });
+    r = runReducer(r, { type: 'listen', atMs: 0 });
+    for (let at = 50; r.phase === 'listening' && at < 20_000; at += 50) {
+      r = hear(r, hzOf(path.midiAt(Math.max(0, at - lagMs)) + offCents / 100), at);
+    }
+    return r.results[0].score ?? -1;
+  };
+  // 60 cents sharp: still on the line for a glide, off it for separate notes.
+  assert.equal(sing(glide, 60, 0), 100, 'a glide sung 60 cents sharp still counts');
+  assert.ok(sing(run, 60, 0) < 20, 'a run of notes sung 60 cents sharp does not');
+  // A third of a second behind a glide is how a voice follows one.
+  assert.ok(sing(glide, 0, 330) >= 95, `a third of a second behind scored ${sing(glide, 0, 330)}`);
+  // Well off is still well off.
+  assert.ok(sing(glide, 100, 0) < 20, 'a semitone off is not on the line');
 }
 
 // --- Hit the Notes ----------------------------------------------------------
@@ -896,11 +929,11 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
     let counting = runReducer(NO_RUN, { type: 'start', steps });
     counting = runReducer(counting, { type: 'listen', atMs: 0 });
     assert.equal(countdownShare(counting), 1);
-    counting = loud(counting, -42, 400);
-    assert.ok(Math.abs(countdownShare(counting) - (1 - 400 / C)) < 1e-9);
+    counting = loud(counting, -42, 0.4 * C);
+    assert.ok(Math.abs(countdownShare(counting) - 0.6) < 1e-9);
     assert.deepEqual(counting.levels, [], 'singing during the countdown is not counted');
-    counting = runReducer(counting, { type: 'tick', atMs: 700 });
-    assert.ok(Math.abs(countdownShare(counting) - (1 - 700 / C)) < 1e-9);
+    counting = runReducer(counting, { type: 'tick', atMs: 0.7 * C });
+    assert.ok(Math.abs(countdownShare(counting) - 0.3) < 1e-9);
     counting = runReducer(counting, { type: 'tick', atMs: C });
     assert.equal(countdownShare(counting), 0);
     counting = loud(counting, -42, C + 100);
@@ -1052,6 +1085,26 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   assert.deepEqual(parsePasses(song, null), [0, 0, 0, 0]);
   assert.deepEqual(parsePasses(song, '"x"'), [0, 0, 0, 0]);
   assert.deepEqual(parsePasses(song, '[2,"x",99]'), [2, 0, 3, 0]);
+}
+
+// --- Song mode: an octave lower (2026-12-09) --------------------------------
+
+{
+  assert.deepEqual(OCTAVES.map((each) => each.octave), [0, -1]);
+  assert.equal(inOctave(AMAZING_GRACE, 0), AMAZING_GRACE);
+  const low = inOctave(AMAZING_GRACE, -1);
+  const notesOf = (song: typeof AMAZING_GRACE) => song.lines.flatMap((each) => each.notes);
+  assert.equal(Math.min(...notesOf(low).map((note) => note.midi)), 50, 'lowest note D3');
+  assert.equal(Math.max(...notesOf(low).map((note) => note.midi)), 62, 'highest note D4');
+  notesOf(low).forEach((note, i) => {
+    assert.equal(note.midi, notesOf(AMAZING_GRACE)[i].midi - 12);
+    assert.equal(note.ms, notesOf(AMAZING_GRACE)[i].ms, 'same timing');
+  });
+  assert.deepEqual(low.lines.map((each) => each.words), AMAZING_GRACE.lines.map((each) => each.words));
+  assert.equal(lineStep(low, 0).midi, lineStep(AMAZING_GRACE, 0).midi! - 12);
+  assert.equal(parseOctave('-1'), -1);
+  assert.equal(parseOctave(null), 0);
+  assert.equal(parseOctave('banana'), 0);
 }
 
 // --- Quick practice --------------------------------------------------------
@@ -1244,6 +1297,41 @@ for (const shift of SHIFTS) assert.ok(shift.spoken.length > 0 && shift.label.spl
   assert.equal(mixed.sampleRate, 44_100);
   assert.equal(mixed.samples.length, 2);
   assert.ok(Math.abs(mixed.samples[0] - 0.2) < 1e-6, 'stereo is mixed down to one channel');
+}
+
+// --- The app's voice (2026-12-09) -------------------------------------------
+
+{
+  // A soft sung "oh": no buzz on high notes, and low notes still carry above 300 Hz.
+  const above300 = (midi: number) => {
+    const hz = midiToHz(midi);
+    let above = 0;
+    let all = 0;
+    overtoneGains(hz, 12_000).forEach((gain, k) => {
+      all += gain * gain;
+      if (hz * (k + 1) >= 300) above += gain * gain;
+    });
+    return above / all;
+  };
+  assert.ok(above300(36) > 0.6, `C2 has ${(100 * above300(36)).toFixed(0)}% of its sound above 300 Hz`);
+  assert.ok(above300(48) > 0.6, `C3 has ${(100 * above300(48)).toFixed(0)}% of its sound above 300 Hz`);
+  const high = overtoneGains(midiToHz(72), 12_000);
+  assert.ok(high[3] < 0.3 * high[0], 'a high note is mostly itself, not buzz');
+  for (let midi = 36; midi <= 84; midi++) {
+    for (const hz of [midiToHz(midi)]) {
+      overtoneGains(hz, 12_000).forEach((_, k) => assert.ok(hz * (k + 1) < 6000, 'nothing above what the file holds'));
+    }
+  }
+  // Every shipped tone reads back as its own note.
+  for (let midi = 36; midi <= 84; midi++) {
+    const bytes = readFileSync(`assets/tones/${midi}.wav`);
+    const { samples, sampleRate } = readWav(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    const readings = trackPitch(samples, sampleRate).points.filter(
+      (point) => point.hz !== null && point.atMs > 200 && point.atMs < 2600,
+    );
+    const mean = readings.reduce((sum, point) => sum + centsBetween(point.hz!, midiToHz(midi)), 0) / readings.length;
+    assert.ok(readings.length > 50 && Math.abs(mean) < 10, `tone ${midi} reads ${mean.toFixed(1)} cents off`);
+  }
 }
 
 // --- Melody map ------------------------------------------------------------
