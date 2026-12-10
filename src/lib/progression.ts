@@ -29,7 +29,6 @@
  * Pure logic. No screen, microphone or storage code.
  */
 import {
-  COUNTDOWN_MS,
   HIGHEST_TONE,
   LOWEST_TONE,
   noteStep,
@@ -40,7 +39,7 @@ import {
 } from './exercise.ts';
 import { noteName } from './notes.ts';
 import { MAJOR_SCALE } from './quick.ts';
-import { grade, isPassing, summarize } from './report.ts';
+import { summarize } from './report.ts';
 
 export type Progress = {
   /** The singer's comfortable note, found in level 1. Null until then. */
@@ -75,23 +74,36 @@ export type Level = {
   passMark: number;
 };
 
-const notes = (home: number, above: number[]) => above.map((by) => noteStep(home + by));
-/** A run of notes sung in one go, each lasting `ms`. It starts on cue after the countdown. */
+/**
+ * Every Progression step counts only in the octave it is played in (since
+ * 2026-12-10, Matthew: "a lot harder to beat ... pushing into the octave
+ * above your comfort"). Elsewhere in the app any octave counts.
+ */
+const exact = (step: Step): Step => ({ ...step, exactOctave: true });
+const notes = (home: number, above: number[]) => above.map((by) => exact(noteStep(home + by)));
+/** A run of notes sung in one go, each lasting `ms`. Its clock starts when the voice is heard. */
 const line = (home: number, above: number[], ms: number): Step => {
   const sung = above.map((by) => ({ midi: home + by, ms }));
   const name = sung.map((note) => noteName(note.midi)).join(' ');
-  return { ...phraseStep(name, sung), countdownMs: COUNTDOWN_MS, onCue: true };
+  return exact(phraseStep(name, sung));
 };
-/** A slide between two notes, on cue. */
-const slide = (home: number, from: number, to: number): Step => ({
-  ...slideStep(home + from, home + to),
-  countdownMs: COUNTDOWN_MS,
-  onCue: true,
-});
-const longHold = (home: number, seconds: number): Step[] => [
-  { midi: home, holdMs: seconds * 1000, listenMs: seconds * 1000 + 4000 },
+/** A slide between two notes. Its clock starts when the voice is heard. */
+const slide = (home: number, from: number, to: number): Step => exact(slideStep(home + from, home + to));
+/** One note held in tune for a while, `above` the home note. */
+const longHold = (home: number, above: number, seconds: number): Step[] => [
+  exact({ midi: home + above, holdMs: seconds * 1000, listenMs: seconds * 1000 + 4000 }),
 ];
 
+/** How far above the home note the levels reach: an octave and a fifth. */
+export const HIGHEST_ABOVE_HOME = 19;
+/** How far below it they reach. */
+export const LOWEST_BELOW_HOME = 7;
+
+/**
+ * The levels, made a lot harder on 2026-12-10: more notes, wider jumps,
+ * quicker lines, long holds above home, three new levels in the octave above
+ * home, the played octave only, and a higher bar to pass (see didPass).
+ */
 export const LEVELS: Level[] = [
   {
     id: 'home',
@@ -104,34 +116,39 @@ export const LEVELS: Level[] = [
   {
     id: 'match',
     title: 'Match your home note',
-    task: 'Hear your home note, then sing it back.',
-    trains: 'Pitch matching: hearing a note and landing on it.',
-    steps: (home) => notes(home, [0]),
-    passMark: 1,
+    task: 'Hear your home note, then sing it back, twice, then the note a fifth above it.',
+    trains: 'Pitch matching: hearing a note and landing on it, in the octave it is played.',
+    steps: (home) => notes(home, [0, 0, 7]),
+    passMark: 3,
   },
   {
     id: 'near-home',
     title: 'Notes near home',
-    task: 'Four single notes, each a little above or below your home note.',
+    task: 'Six single notes, each further above or below your home note.',
     trains: 'Matching one note at a time away from your easiest pitch. Voices pull back toward home.',
-    steps: (home) => notes(home, [2, -2, 4, -3]),
-    passMark: 3,
+    steps: (home) => notes(home, [2, -2, 4, -3, 7, -5]),
+    passMark: 5,
   },
   {
     id: 'two-notes',
     title: 'Two notes in a row',
-    task: 'Hear two notes, then sing both in one breath, a second each.',
+    task: 'Hear two notes, then sing both in one breath, under a second each.',
     trains: 'Moving from one note to the next in time. Two notes are harder than one.',
-    steps: (home) => [line(home, [0, 2], 1000), line(home, [0, 4], 1000), line(home, [4, 0], 1000)],
-    passMark: 2,
+    steps: (home) => [
+      line(home, [0, 4], 800),
+      line(home, [7, 0], 800),
+      line(home, [0, 9], 800),
+      line(home, [12, 7], 800),
+    ],
+    passMark: 3,
   },
   {
     id: 'three-up',
-    title: 'Three steps up',
-    task: 'Three notes, each a step higher than the last.',
+    title: 'Steps up',
+    task: 'Five notes, each a step higher than the last.',
     trains: 'Moving between neighboring notes without drifting.',
-    steps: (home) => notes(home, [0, 2, 4]),
-    passMark: 2,
+    steps: (home) => notes(home, [0, 2, 4, 5, 7]),
+    passMark: 5,
   },
   {
     id: 'five-up-back',
@@ -139,26 +156,26 @@ export const LEVELS: Level[] = [
     task: 'Five notes up, then back down to where you started.',
     trains: 'Coming back down in tune, and ending on the note you started from.',
     steps: (home) => notes(home, [0, 2, 4, 5, 7, 5, 4, 2, 0]),
-    passMark: 7,
+    passMark: 9,
   },
   {
     id: 'hold-5',
     title: 'Hold for 5 seconds',
-    task: 'Sing your home note and hold it in tune for 5 seconds.',
+    task: 'Sing the note a fifth above home and hold it in tune for 5 seconds.',
     trains: 'Breath control: a steady stream of air keeps the pitch from sagging.',
-    steps: (home) => longHold(home, 5),
+    steps: (home) => longHold(home, 7, 5),
     passMark: 1,
   },
   {
     id: 'patterns',
     title: 'Four-note patterns',
-    task: 'Hear four notes, then sing all four in one go.',
+    task: 'Hear four quick notes, then sing all four in one go.',
     trains: 'Carrying a short tune in your head. Four different notes are the hardest thing to copy.',
     steps: (home) => [
-      line(home, [0, 2, 4, 2], 800),
-      line(home, [4, 2, 0, 2], 800),
-      line(home, [0, 4, 2, 7], 800),
-      line(home, [7, 4, 2, 0], 800),
+      line(home, [0, 4, 2, 7], 600),
+      line(home, [7, 4, 5, 2], 600),
+      line(home, [0, 7, 4, 12], 600),
+      line(home, [12, 7, 9, 4], 600),
     ],
     passMark: 3,
   },
@@ -168,30 +185,30 @@ export const LEVELS: Level[] = [
     task: 'Eight notes up a major scale: do re mi fa sol la ti do.',
     trains: 'Range. The top note is twice the pitch of the bottom one.',
     steps: (home) => notes(home, MAJOR_SCALE),
-    passMark: 6,
+    passMark: 8,
   },
   {
     id: 'jumps',
     title: 'Jumps',
     task: 'Leap from your home note to a higher one and back, further each time.',
     trains: 'Intervals: landing on a distant note without sliding up to it.',
-    steps: (home) => notes(home, [0, 4, 0, 7, 0, 12]),
-    passMark: 5,
+    steps: (home) => notes(home, [0, 7, 0, 12, 0, 14, 2, 16]),
+    passMark: 7,
   },
   {
     id: 'slides',
     title: 'Slides',
-    task: 'Glide smoothly from one note to another, short slides first.',
+    task: 'Glide smoothly between notes, up to an octave at a time.',
     trains: 'Steering your pitch while it moves, which is harder than landing on a still note.',
-    steps: (home) => [slide(home, 0, 2), slide(home, 4, 0), slide(home, 0, 7), slide(home, 7, 0)],
-    passMark: 3,
+    steps: (home) => [slide(home, 0, 7), slide(home, 7, 0), slide(home, 0, 12), slide(home, 12, 4)],
+    passMark: 4,
   },
   {
     id: 'hold-10',
     title: 'Hold for 10 seconds',
-    task: 'Sing your home note and hold it in tune for 10 seconds.',
+    task: 'Sing the note a fifth above home and hold it in tune for 10 seconds.',
     trains: 'Breath control over a whole phrase of a song.',
-    steps: (home) => longHold(home, 10),
+    steps: (home) => longHold(home, 7, 10),
     passMark: 1,
   },
   {
@@ -200,7 +217,7 @@ export const LEVELS: Level[] = [
     task: 'Five notes going down from your home note.',
     trains: 'The bottom of your range.',
     steps: (home) => notes(home, [0, -1, -3, -5, -7]),
-    passMark: 4,
+    passMark: 5,
   },
   {
     id: 'reach-up',
@@ -208,18 +225,47 @@ export const LEVELS: Level[] = [
     task: 'Six notes climbing past the top of your octave.',
     trains: 'The top of your range, where most voices change gear.',
     steps: (home) => notes(home, [7, 9, 11, 12, 14, 16]),
-    passMark: 4,
+    passMark: 6,
   },
   {
     id: 'leaps',
     title: 'Leaping lines',
-    task: 'Five quick notes with wide jumps, across your whole octave.',
+    task: 'Five quick notes with wide jumps, across your whole octave and past it.',
     trains: 'Everything at once: many notes, big jumps, far from home, and less time on each.',
     steps: (home) => [
-      line(home, [0, 4, 7, 4, 0], 600),
-      line(home, [0, 7, 4, 12, 7], 600),
-      line(home, [12, 7, 4, 0, 4], 600),
-      line(home, [0, 5, 2, 7, 12], 600),
+      line(home, [0, 7, 4, 12, 7], 500),
+      line(home, [12, 7, 4, 0, 4], 500),
+      line(home, [0, 5, 2, 7, 12], 500),
+      line(home, [4, 12, 9, 14, 12], 500),
+    ],
+    passMark: 3,
+  },
+  {
+    id: 'upper-octave',
+    title: 'The octave above',
+    task: 'Up the scale from the octave above home to a fifth past it, and back.',
+    trains: 'Singing above your comfortable range, in the real octave. Most voices change gear here.',
+    steps: (home) => notes(home, [12, 14, 16, 17, 19, 17, 16, 14, 12]),
+    passMark: 8,
+  },
+  {
+    id: 'upper-hold',
+    title: 'Hold it up high',
+    task: 'Hold the note an octave above home in tune for 5 seconds.',
+    trains: 'Steady breath at the top of your voice, where the pitch wants to sag.',
+    steps: (home) => longHold(home, 12, 5),
+    passMark: 1,
+  },
+  {
+    id: 'upper-lines',
+    title: 'High lines',
+    task: 'Quick lines that climb from home into the octave above and stay there.',
+    trains: 'Moving and landing up high at speed: the hardest thing in the course.',
+    steps: (home) => [
+      line(home, [7, 12, 16, 19, 16], 500),
+      line(home, [12, 16, 14, 17, 19], 500),
+      line(home, [19, 16, 12, 14, 12], 500),
+      line(home, [0, 7, 12, 19, 12], 500),
     ],
     passMark: 3,
   },
@@ -233,14 +279,14 @@ export const COMING_LEVELS = [
 
 /**
  * A home note the app can build every level around. The levels reach 7
- * semitones below it and 16 above, and each of those needs a tone. A home
+ * semitones below it and 19 above, and each of those needs a tone. A home
  * note too high or too low is moved by whole octaves, which is the same
  * note to the ear.
  */
 export function usableHome(sungMidi: number): number {
   let home = Math.round(sungMidi);
-  while (home - 7 < LOWEST_TONE) home += 12;
-  while (home + 16 > HIGHEST_TONE) home -= 12;
+  while (home - LOWEST_BELOW_HOME < LOWEST_TONE) home += 12;
+  while (home + HIGHEST_ABOVE_HOME > HIGHEST_TONE) home -= 12;
   return home;
 }
 
@@ -268,14 +314,19 @@ export function levelSteps(progress: Progress, level: Level): Step[] {
   return level.steps(progress.home ?? 0);
 }
 
+/** The score a level needs, on top of its pass mark: a B (2026-12-10). */
+export const LEVEL_PASS_SCORE = 80;
+
 /**
- * A level is passed by matching its pass mark, or by a grade of C or better
- * (Matthew, 2026-11-23). Finding the home note still needs a matched note,
- * because every level after is built on the note it hears.
+ * A level is passed by matching its pass mark and scoring a B or better
+ * (Matthew, 2026-12-10: "a lot harder to beat"). From 2026-11-23 until then,
+ * either one was enough, and a C did. Finding the home note needs only a
+ * matched note, because every level after is built on the note it hears.
  */
 export function didPass(level: Level, results: StepResult[]): boolean {
-  if (results.filter((result) => result.matched).length >= level.passMark) return true;
-  return level.id !== 'home' && isPassing(grade(summarize(results)));
+  const matched = results.filter((result) => result.matched).length >= level.passMark;
+  if (level.id === 'home') return matched;
+  return matched && (summarize(results).score ?? 0) >= LEVEL_PASS_SCORE;
 }
 
 /** Fold the results of one attempt at a level into the saved progress. */

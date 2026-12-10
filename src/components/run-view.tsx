@@ -277,7 +277,7 @@ function PathField({ run, path, countdown }: { run: Run; path: Path; countdown: 
             style={[
               styles.trailDot,
               {
-                backgroundColor: off <= pathToleranceCents(path) ? theme.onTune : theme.voice,
+                backgroundColor: off <= pathToleranceCents(run.steps[run.index], path) ? theme.onTune : theme.voice,
                 left: percent(point.tMs / total),
                 bottom: up(point.midi),
               },
@@ -351,8 +351,8 @@ export function RunView({ run }: { run: Run }) {
   const path = stepPath(step);
   const slide = path !== null;
   const phrase = step.phrase !== undefined;
-  /** Hit the Notes: a run of solid notes that starts on cue. A song line waits for the singer. */
-  const hits = phrase && step.onCue === true;
+  /** Hit the Notes: a run of solid notes, not a song line with words. */
+  const hits = phrase && step.songLine !== true;
   const volume = step.volume;
   const holdShare = step.holdMs <= 0 ? 0 : Math.min(1, hold.heldMs / step.holdMs);
   const onLine = run.slideHeard === 0 ? 0 : Math.round((100 * run.slideOnLine) / run.slideHeard);

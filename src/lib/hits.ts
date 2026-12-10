@@ -4,7 +4,8 @@
  *
  * It is a phrase, like a line of a song, so it is played, drawn and scored
  * the same way: the share of the time the voice is on the right note. Like
- * Slide mode, the singer's turn starts on cue after a half-second countdown.
+ * Slide mode, its clock starts the moment the singer's voice is heard (since
+ * 2026-12-10; until then it started on cue after a countdown).
  *
  * Every tune is a complete phrase in the major key of the starting note
  * (Matthew, 2026-11-25: "every phrase should be a complete western musical
@@ -27,7 +28,7 @@
  *
  * Pure logic.
  */
-import { COUNTDOWN_MS, phraseStep, type PhraseNote, type Step } from './exercise.ts';
+import { phraseStep, type PhraseNote, type Step } from './exercise.ts';
 import { noteName } from './notes.ts';
 import { MAJOR_SCALE } from './quick.ts';
 import type { Difficulty } from './slide.ts';
@@ -151,6 +152,6 @@ export function hitSteps(start: number, level: Difficulty, random: () => number)
       ms: i === places.length - 1 ? longestMs : length(),
     }));
     const name = notes.map((note) => noteName(note.midi)).join(' ');
-    return { ...phraseStep(name, notes), countdownMs: COUNTDOWN_MS, onCue: true };
+    return phraseStep(name, notes);
   });
 }

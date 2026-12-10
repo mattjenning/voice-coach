@@ -50,7 +50,11 @@ export type Step = {
   name?: string;
   /** Set for a loudness step: the singer is judged on how loud they sing, not on the note. */
   volume?: Volume;
-  /** A short countdown before listening starts. Nothing sung during it counts. */
+  /**
+   * A short countdown before listening starts. Nothing sung during it counts.
+   * No mode uses one since 2026-12-10 (Matthew: start as soon as the voice is
+   * heard); the engine still supports it.
+   */
   countdownMs?: number;
   /**
    * For a slide or phrase: start its clock the moment listening starts
@@ -58,6 +62,18 @@ export type Step = {
    * Silence after the cue counts against the singer.
    */
   onCue?: boolean;
+  /**
+   * A line of a song, sung with words. Graded more kindly than a run of notes
+   * (Matthew, 2026-12-10: "song mode grades very harshly"): see SONG_GRADING.
+   */
+  songLine?: boolean;
+  /**
+   * Only the octave the note is played in counts (Progression, since
+   * 2026-12-10). Elsewhere any octave counts, so a low voice can sing a high
+   * tune an octave down; Progression's top levels are about reaching up, so
+   * there an octave down is a miss.
+   */
+  exactOctave?: boolean;
 };
 
 /**
@@ -85,6 +101,7 @@ const USUAL_LOUD_DB = -20;
 /**
  * Volume match: learn the singer's soft and loud, then five targets between.
  * No tone plays: any note will do, so the microphone comes on straight away.
+ * No countdown since 2026-12-10: only real singing counts, so silence costs nothing.
  */
 export function volumeSteps(): Step[] {
   const learn = (name: string, volume: Volume): Step => ({
@@ -93,7 +110,6 @@ export function volumeSteps(): Step[] {
     listenMs: 3500,
     volume,
     name,
-    countdownMs: COUNTDOWN_MS,
   });
   const match = (name: string, target: number): Step => ({
     midi: null,
@@ -101,7 +117,6 @@ export function volumeSteps(): Step[] {
     listenMs: 5000,
     volume: { kind: 'match', target },
     name,
-    countdownMs: COUNTDOWN_MS,
   });
   return [
     learn('As soft as you can', { kind: 'quiet' }),
@@ -154,14 +169,25 @@ export const SLIDE_TOLERANCE_CENTS = 50;
  */
 export const GLIDE_TOLERANCE_CENTS = 65;
 
-/** How close counts as on the line for this path: wider for a glide than for separate notes. */
-export function pathToleranceCents(path: Path): number {
+/**
+ * How a song line is graded, kinder than a run of notes (2026-12-10). Words
+ * pull the pitch about, so "on the line" is wider. A singer comes in to each
+ * new note a moment late, so a reading may match where the tune was up to
+ * 0.3 seconds earlier. And consonants and breaths silence the voice: a
+ * silence of up to 0.6 seconds is left out of the score instead of counting
+ * as a miss. A line is clean from 60% (70% until 2026-12-10).
+ */
+export const SONG_GRADING = { toleranceCents: 75, lagMs: 300, breathMs: 600, cleanScore: 60 };
+
+/** How close counts as on the line for this step: widest on a song line, then a glide, then separate notes. */
+export function pathToleranceCents(step: Step, path: Path): number {
+  if (step.songLine === true) return SONG_GRADING.toleranceCents;
   return path.starts.length === 0 ? GLIDE_TOLERANCE_CENTS : SLIDE_TOLERANCE_CENTS;
 }
 /** On the line for this share of the slide counts as matched. */
 export const SLIDE_PASS_SCORE = 70;
 /** How long the app waits for the singer to start before giving up. */
-const SLIDE_WAIT_MS = 3000;
+export const SLIDE_WAIT_MS = 3000;
 /**
  * On a slide or a song line, how long the ball stays at the last pitch heard
  * when the voice drops out. Sung words break the voice at every consonant and
@@ -595,7 +621,7 @@ function settling(path: Path, tMs: number): boolean {
  * Score one reading against a slide or phrase. Its clock starts when the
  * singer does, so a slow start is not counted against them.
  */
-function hearPath(run: Run, path: Path, hz: number | null, atMs: number): Run {
+function hearPath(run: Run, step: Step, path: Path, hz: number | null, atMs: number): Run {
   if (run.slideStartedAt === null && hz === null) return { ...run, hz, reading: null, clockMs: atMs };
   const startedAt = run.slideStartedAt ?? atMs;
   const tMs = atMs - startedAt;
@@ -607,12 +633,17 @@ function hearPath(run: Run, path: Path, hz: number | null, atMs: number): Run {
   const briefGap = run.voicedAt !== null && atMs - run.voicedAt <= VOICE_GAP_MS;
   let reading: TargetReading | null = briefGap ? run.reading : null;
   let { slideOnLine, slideErrorSum, slideBiasSum, slideVoiced, trace } = run;
+  const song = step.songLine === true;
   // While the voice settles on a new note, or finds the first note of a
-  // glide, only a reading already on it counts.
-  let counted = !settling(path, tMs) && !(glide && tMs < SLIDE_START_MS);
+  // glide, only a reading already on it counts. On a song line, a short
+  // silence for a consonant or a breath is not counted either.
+  const breath = song && hz === null && run.voicedAt !== null && atMs - run.voicedAt <= SONG_GRADING.breathMs;
+  let counted = !settling(path, tMs) && !(glide && tMs < SLIDE_START_MS) && !breath;
   if (hz !== null) {
-    const { midi: target, cents, octaves } = nearestOnPath(path, hz, tMs, glide ? SLIDE_LAG_MS : 0);
-    const inTune = Math.abs(cents) <= pathToleranceCents(path);
+    const lagMs = glide ? SLIDE_LAG_MS : song ? SONG_GRADING.lagMs : 0;
+    const { midi: target, cents, octaves } = nearestOnPath(path, hz, tMs, lagMs);
+    const inTune =
+      Math.abs(cents) <= pathToleranceCents(step, path) && (step.exactOctave !== true || octaves === 0);
     reading = { cents, octaves, inTune };
     counted = counted || inTune;
     if (inTune) slideOnLine++;
@@ -642,10 +673,14 @@ function hearPath(run: Run, path: Path, hz: number | null, atMs: number): Run {
 
 /** Score one reading against a step that has a note to match. */
 function hearNote(run: Run, step: Step, midi: number, hz: number | null, atMs: number): Run {
-  const reading = hz === null ? null : compareToTarget(hz, midi);
+  const heard = hz === null ? null : compareToTarget(hz, midi);
+  // In the wrong octave, where only the played octave counts: shown as such, never in tune.
+  const wrongOctave = step.exactOctave === true && heard !== null && heard.octaves !== 0;
+  const reading = heard === null ? null : { ...heard, inTune: heard.inTune && !wrongOctave };
   const hold = advanceHold(run.hold, reading !== null && reading.inTune, atMs, step.holdMs);
   const better =
     reading !== null &&
+    !wrongOctave &&
     (run.closest === null || Math.abs(reading.cents) < Math.abs(run.closest.cents));
   return {
     ...run,
@@ -718,7 +753,7 @@ export function runReducer(run: Run, event: RunEvent): Run {
       }
       const path = stepPath(step);
       if (path !== null) {
-        const heard = hearPath(run, path, event.hz, event.atMs);
+        const heard = hearPath(run, step, path, event.hz, event.atMs);
         const over =
           heard.slideStartedAt !== null && event.atMs - heard.slideStartedAt >= path.totalMs;
         return over || event.atMs >= run.deadlineMs ? endPath(heard, step, path) : heard;

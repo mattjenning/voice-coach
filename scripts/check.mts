@@ -40,6 +40,8 @@ import {
   slideStep,
   stepPath,
   volumeSteps,
+  SLIDE_WAIT_MS,
+  SONG_GRADING,
   GLIDE_TOLERANCE_CENTS,
   SLIDE_TOLERANCE_CENTS,
   pathToleranceCents,
@@ -551,8 +553,9 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
         }
         assert.ok(new Set(set.map((each) => each.midi)).size >= 3, `${order} ${level}: varied starts`);
         for (const each of set) {
-          assert.equal(each.onCue, true, 'slides start on cue');
-          assert.equal(each.countdownMs, COUNTDOWN_MS, 'after the countdown');
+          assert.equal(each.onCue, undefined, 'the clock starts when the voice is heard');
+          assert.equal(each.countdownMs, undefined, 'no countdown (2026-12-10)');
+          assert.equal(each.listenMs, slideMs(each.slide!) + SLIDE_WAIT_MS, 'time to come in, then the slide');
         }
       }
     }
@@ -659,7 +662,8 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
 
   // On cue: the slide's clock starts when the countdown ends, not when the singer does.
   {
-    const cued = slideSteps(48, 'up', 'easy', seeded(4))[0];
+    // No mode uses a countdown since 2026-12-10, but the engine still supports one.
+    const cued: Step = { ...slideSteps(48, 'up', 'easy', seeded(4))[0], countdownMs: COUNTDOWN_MS, onCue: true };
     const cuedPath = stepPath(cued)!;
     const sing = (lateBy: number) => {
       let run = runReducer(NO_RUN, { type: 'start', steps: [cued] });
@@ -700,11 +704,11 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
 // --- Slides are graded a little easier than separate notes (2026-12-09) ------
 
 {
-  assert.equal(COUNTDOWN_MS, 500, 'the countdown lasts half a second');
+  assert.equal(COUNTDOWN_MS, 500, 'a countdown, where a step asks for one, lasts half a second');
   const glide = slideStep(60, 64);
   const run = phraseStep('Run', [{ midi: 60, ms: 1500 }, { midi: 64, ms: 2000 }]);
-  assert.equal(pathToleranceCents(stepPath(glide)!), GLIDE_TOLERANCE_CENTS);
-  assert.equal(pathToleranceCents(stepPath(run)!), SLIDE_TOLERANCE_CENTS);
+  assert.equal(pathToleranceCents(glide, stepPath(glide)!), GLIDE_TOLERANCE_CENTS);
+  assert.equal(pathToleranceCents(run, stepPath(run)!), SLIDE_TOLERANCE_CENTS);
   assert.ok(GLIDE_TOLERANCE_CENTS > SLIDE_TOLERANCE_CENTS);
   /** Sing along a step, `offCents` sharp throughout, trailing it by `lagMs`. */
   const sing = (step: Step, offCents: number, lagMs: number) => {
@@ -747,8 +751,8 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
       assert.equal(set.length, HIT_RUNS);
       for (const each of set) {
         const notes = each.phrase!;
-        assert.equal(each.onCue, true, 'starts on cue');
-        assert.equal(each.countdownMs, COUNTDOWN_MS);
+        assert.equal(each.onCue, undefined, 'starts when the voice is heard');
+        assert.equal(each.countdownMs, undefined, 'no countdown');
         assert.equal(notes.length, rule.notes, `${level} runs have ${rule.notes} notes`);
         const places = notes.map((note) => place(note.midi));
         assert.ok(places.every((p) => p >= 0), 'every note is on the scale');
@@ -794,14 +798,15 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   );
   assert.equal(stepLabel(hitSteps(48, 'easy', seeded(1))[0]).split(' ').length, 4, 'named by its notes');
 
-  // Singing the run on cue scores full marks; singing one note throughout does not.
+  // Singing the run from when you come in scores full marks; singing one note throughout does not.
   const run = hitSteps(48, 'medium', seeded(3))[0];
   const path = stepPath(run)!;
   const sing = (pitchAt: (t: number) => number) => {
     let state = runReducer(NO_RUN, { type: 'start', steps: [run] });
     state = runReducer(state, { type: 'listen', atMs: 0 });
     for (let at = 50; state.phase === 'listening' && at < 20_000; at += 50) {
-      state = hear(state, hzOf(pitchAt(Math.max(0, at - COUNTDOWN_MS))), at);
+      // Silent for the first 0.4 seconds, then in: the clock waits for the voice.
+      state = hear(state, at < 400 ? null : hzOf(pitchAt(at - 400)), at);
     }
     return state.results[0];
   };
@@ -862,8 +867,9 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   assert.ok(loudnessShare(-30, null, null) > 0 && loudnessShare(-30, null, null) < 1);
 
   const steps = volumeSteps();
-  /** Every step opens with a countdown. Singing starts after it. */
-  const C = COUNTDOWN_MS;
+  /** No countdown since 2026-12-10: listening starts straight away. */
+  const C = 0;
+  assert.ok(steps.every((step) => step.countdownMs === undefined), 'no countdown');
   assert.deepEqual(steps.map(stepLabel), ['As soft as you can', 'Loud, but comfortable', 'Soft', 'Loud', 'Medium', 'Very loud', 'Very soft']);
   assert.deepEqual(steps.map((step) => step.midi), [null, null, null, null, null, null, null], 'no tone plays: it starts listening straight away');
 
@@ -924,9 +930,14 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   assert.equal(run.phase, 'done');
   assert.ok(!run.results[6].matched);
 
-  // The countdown: the yellow starts full and empties in time, then listening. Singing during it does not count.
+  // The countdown, which the engine still supports for a step that asks for one: the yellow starts
+  // full and empties in time, then listening. Singing during it does not count.
   {
-    let counting = runReducer(NO_RUN, { type: 'start', steps });
+    const C = COUNTDOWN_MS;
+    let counting = runReducer(NO_RUN, {
+      type: 'start',
+      steps: steps.map((step) => ({ ...step, countdownMs: COUNTDOWN_MS })),
+    });
     counting = runReducer(counting, { type: 'listen', atMs: 0 });
     assert.equal(countdownShare(counting), 1);
     counting = loud(counting, -42, 0.4 * C);
@@ -1087,6 +1098,68 @@ assert.deepEqual([100, 90, 89, 80, 79, 70, 69, 60, 59, 0].map(scoreGrade), [
   assert.deepEqual(parsePasses(song, '[2,"x",99]'), [2, 0, 3, 0]);
 }
 
+// --- Start on voice, and kinder song grading (2026-12-10) -------------------
+
+{
+  // A slide from Slide mode waits for the voice: 1.2 seconds of silence first costs nothing.
+  const slide = slideSteps(48, 'up', 'medium', seeded(5))[0];
+  const slidePath = stepPath(slide)!;
+  let r = runReducer(NO_RUN, { type: 'start', steps: [slide] });
+  r = runReducer(r, { type: 'listen', atMs: 0 });
+  for (let at = 50; r.phase === 'listening' && at < 20_000; at += 50) {
+    r = hear(r, at < 1200 ? null : hzOf(slidePath.midiAt(at - 1200)), at);
+  }
+  assert.equal(r.results[0].score, 100, 'the clock starts when the voice does');
+  // Silence the whole time still ends the step, after the wait.
+  let quiet = runReducer(NO_RUN, { type: 'start', steps: [slide] });
+  quiet = runReducer(quiet, { type: 'listen', atMs: 0 });
+  quiet = runReducer(quiet, { type: 'tick', atMs: slide.listenMs + 10 });
+  assert.equal(quiet.phase, 'done');
+  assert.equal(quiet.results[0].score, 0);
+
+  // A singer singing words: each note comes in 0.3 seconds late, the first 0.15 seconds of
+  // each note is a consonant (silence), the pitch wanders 60 cents either way, and there is
+  // a 0.4 second breath part way through.
+  const line = lineStep(AMAZING_GRACE, 0);
+  assert.equal(line.songLine, true);
+  const plain: Step = { ...line, songLine: undefined };
+  const words = (step: Step) => {
+    const path = stepPath(step)!;
+    let state = runReducer(NO_RUN, { type: 'start', steps: [step] });
+    state = runReducer(state, { type: 'listen', atMs: 0 });
+    for (let at = 50; state.phase === 'listening' && at < 30_000; at += 50) {
+      const t = at - 50;
+      const intoNote = Math.min(...path.starts.map((start) => (t >= start ? t - start : Infinity)));
+      const silent = (intoNote < 150 && t > 0) || (t > 4100 && t < 4500);
+      const wander = 60 * Math.sin(t / 170);
+      state = hear(state, silent ? null : hzOf(path.midiAt(Math.max(0, t - 300)) + wander / 100), at);
+    }
+    return state.results[0].score ?? -1;
+  };
+  const kind = words(line);
+  const strict = words(plain);
+  assert.ok(strict < SONG_GRADING.cleanScore, `graded like a run of notes, a decent sung line scored ${strict}`);
+  assert.ok(kind >= 90, `graded as a song line it scores ${kind}`);
+  assert.ok(isClean({ step: line, matched: false, closestCents: null, sungMidi: null, heldMs: 0, score: 60 }));
+  assert.ok(!isClean({ step: line, matched: false, closestCents: null, sungMidi: null, heldMs: 0, score: 59 }));
+  // Still a test: a line sung a whole tone off, or not sung, is not clean.
+  const off: Step = { ...line, phrase: line.phrase!.map((note) => ({ ...note, midi: note.midi + 2 })), midi: line.midi! + 2 };
+  const offPath = stepPath(off)!;
+  let wrong = runReducer(NO_RUN, { type: 'start', steps: [line] });
+  wrong = runReducer(wrong, { type: 'listen', atMs: 0 });
+  for (let at = 50; wrong.phase === 'listening' && at < 30_000; at += 50) wrong = hear(wrong, hzOf(offPath.midiAt(at - 50)), at);
+  assert.ok((wrong.results[0].score ?? 100) < 25, `a whole tone off scored ${wrong.results[0].score}`);
+  // A long silence mid-line still counts against the singer: only short breaks are let off.
+  let gap = runReducer(NO_RUN, { type: 'start', steps: [line] });
+  gap = runReducer(gap, { type: 'listen', atMs: 0 });
+  const linePath = stepPath(line)!;
+  for (let at = 50; gap.phase === 'listening' && at < 30_000; at += 50) {
+    const t = at - 50;
+    gap = hear(gap, t > 2000 && t < 6000 ? null : hzOf(linePath.midiAt(t)), at);
+  }
+  assert.ok((gap.results[0].score ?? 100) < 75, `four seconds of silence scored ${gap.results[0].score}`);
+}
+
 // --- Song mode: an octave lower (2026-12-09) --------------------------------
 
 {
@@ -1191,7 +1264,9 @@ for (const shift of SHIFTS) assert.ok(shift.spoken.length > 0 && shift.label.spl
   // Every level's notes have a tone, for the lowest and highest usable home notes.
   assert.equal(usableHome(50), 50);
   assert.equal(usableHome(30), 54, 'a very low home note moves up by octaves');
-  assert.equal(usableHome(80), 68, 'and a very high one moves down');
+  assert.equal(usableHome(80), 56, 'and a very high one moves down');
+  assert.equal(usableHome(65), 65, 'a home note as high as F4 keeps its octave: the levels reach 19 above it');
+  assert.equal(usableHome(66), 54);
   for (const home of [usableHome(0), usableHome(127), 50]) {
     for (const level of LEVELS) {
       const steps = level.steps(home);
@@ -1215,24 +1290,62 @@ for (const shift of SHIFTS) assert.ok(shift.spoken.length > 0 && shift.label.spl
   assert.equal(progress.home, 50);
   assert.deepEqual(progress.passed, ['home']);
   assert.equal(nextLevel(progress)?.id, 'match');
-  assert.deepEqual(levelSteps(progress, LEVELS[1]).map((step) => step.midi), [50]);
+  assert.deepEqual(levelSteps(progress, LEVELS[1]).map((step) => step.midi), [50, 50, 57]);
   assert.ok(isOpen(progress, LEVELS[1]) && !isOpen(progress, LEVELS[2]));
 
-  // A level below its pass mark is not passed; trying again does not double-count.
+  // Since 2026-12-10 a level needs its pass mark AND a B or better. A C no longer passes.
   const three = LEVELS.find((level) => level.id === 'three-up')!;
   const threeSteps = levelSteps(progress, three);
-  const oneOfThree = [result(threeSteps[0], true, 50), result(threeSteps[1], false, null, 0), result(threeSteps[2], false, null, 0)];
-  assert.equal(grade(summarize(oneOfThree)), 'F');
-  assert.ok(!didPass(three, oneOfThree));
-  // Below the pass mark, a C or better still passes (Matthew, 2026-11-23).
-  const closeTwice = [result(threeSteps[0], false, null, 2000), result(threeSteps[1], false, null, 2000), result(threeSteps[2], false, null, 2000)];
-  assert.equal(grade(summarize(closeTwice)), 'C');
-  assert.ok(didPass(three, closeTwice), 'a C passes a level');
-  const nearlyC = [result(threeSteps[0], false, null, 1800), result(threeSteps[1], false, null, 2000), result(threeSteps[2], false, null, 2000)];
-  assert.equal(grade(summarize(nearlyC)), 'D');
-  assert.ok(!didPass(three, nearlyC), 'a D does not');
+  assert.equal(threeSteps.length, 5);
+  const allBut = (misses: number, heldMs: number) =>
+    threeSteps.map((step, i) => result(step, i >= misses, i >= misses ? 50 : null, i >= misses ? 2000 : heldMs));
+  assert.ok(didPass(three, allBut(0, 0)), 'every note matched passes');
+  assert.ok(!didPass(three, allBut(1, 2000)), 'one short of the pass mark fails, even with a B');
+  const closeAll = threeSteps.map((step) => result(step, false, null, 2000));
+  assert.equal(grade(summarize(closeAll)), 'C');
+  assert.ok(!didPass(three, closeAll), 'a C alone no longer passes');
+  // The pass mark met but the score under a B: a level with room to miss shows it.
+  const octaveLevel = LEVELS.find((level) => level.id === 'octave')!;
+  assert.equal(octaveLevel.passMark, 8, 'the whole octave, every note');
+  const jumpsLevel = LEVELS.find((level) => level.id === 'jumps')!;
+  const jumpSteps = levelSteps(progress, jumpsLevel);
+  const oneMissedBadly = jumpSteps.map((step, i) => result(step, i > 0, i > 0 ? 50 : null, i > 0 ? 2000 : 0));
+  assert.ok(didPass(jumpsLevel, oneMissedBadly), '7 of 8 with one note never heard is 87.5: a B');
   // The home level still needs a matched note, whatever the grade.
   assert.ok(!didPass(homeLevel, [result(homeStep, false, null, 1900)]));
+
+  // Only the octave played counts in Progression: a note an octave down is a miss there, not elsewhere.
+  {
+    const high = levelSteps(progress, LEVELS.find((level) => level.id === 'upper-octave')!)[0];
+    assert.equal(high.midi, 62, 'the octave above home starts an octave up');
+    assert.equal(high.exactOctave, true);
+    const singFor = (step: Step, midi: number) => {
+      let r = runReducer(NO_RUN, { type: 'start', steps: [step] });
+      r = runReducer(r, { type: 'listen', atMs: 0 });
+      for (let at = 100; r.phase === 'listening'; at += 100) r = hear(r, hzOf(midi), at);
+      return r.results[0];
+    };
+    assert.ok(singFor(high, 62).matched, 'in the octave played: matched');
+    assert.ok(!singFor(high, 50).matched, 'an octave down: not matched in Progression');
+    assert.ok(singFor({ ...high, exactOctave: undefined }, 50).matched, 'elsewhere an octave down still counts');
+    const highLine = levelSteps(progress, LEVELS.find((level) => level.id === 'upper-lines')!)[0];
+    const linePath = stepPath(highLine)!;
+    const sungLine = (octaves: number) => {
+      let r = runReducer(NO_RUN, { type: 'start', steps: [highLine] });
+      r = runReducer(r, { type: 'listen', atMs: 0 });
+      for (let at = 50; r.phase === 'listening' && at < 20_000; at += 50) {
+        r = hear(r, hzOf(linePath.midiAt(at - 50) + 12 * octaves), at);
+      }
+      return r.results[0].score ?? -1;
+    };
+    assert.equal(sungLine(0), 100);
+    assert.ok(sungLine(-1) < 10, `a high line sung an octave down scored ${sungLine(-1)}`);
+  }
+
+  // The course reaches an octave and a fifth above home, and the new top levels come last.
+  assert.deepEqual(LEVELS.slice(-3).map((level) => level.id), ['upper-octave', 'upper-hold', 'upper-lines']);
+  const reach = Math.max(...LEVELS.slice(1).flatMap((level) => level.steps(50).map((step) => (step.midi ?? 50) - 50)));
+  assert.equal(reach, 19);
   progress = pass(progress, 'match');
   progress = pass(pass(progress, 'match'), 'three-up');
   assert.deepEqual(progress.passed, ['home', 'match', 'three-up']);
@@ -1258,6 +1371,8 @@ for (const shift of SHIFTS) assert.ok(shift.spoken.length > 0 && shift.label.spl
   assert.ok(isOpen(old, levelOf('five-up-back')) && !isOpen(old, levelOf('two-notes')));
   assert.ok(isOpen(progress, LEVELS.find((level) => level.id === 'near-home')!));
   for (const id of ['near-home', 'two-notes', 'patterns', 'slides', 'leaps']) progress = pass(progress, id);
+  assert.equal(nextLevel(progress)?.id, 'upper-octave', 'the new top levels are still to do');
+  for (const id of ['upper-octave', 'upper-hold', 'upper-lines']) progress = pass(progress, id);
   assert.equal(nextLevel(progress), null, 'every level can be passed');
   assert.equal(earned(progress).length, achievements(progress).length);
   assert.deepEqual(parseProgress(JSON.stringify(progress)), progress, 'progress survives saving');
@@ -1420,23 +1535,26 @@ function sing(
 {
   // The new Progression levels (2026-11-24): the order follows what makes singing harder.
   const ids = LEVELS.map((level) => level.id);
-  assert.equal(LEVELS.length, 15);
+  assert.equal(LEVELS.length, 18);
   const before = (a: string, b: string) => assert.ok(ids.indexOf(a) < ids.indexOf(b), `${a} comes before ${b}`);
   before('match', 'near-home'); // one note at home, then one note away from home
   before('near-home', 'two-notes'); // one note, then two
   before('two-notes', 'patterns'); // two notes, then four
   before('patterns', 'slides'); // still notes, then a moving one
   before('jumps', 'leaps'); // jumps one at a time, then jumps inside a quick line
-  assert.equal(ids[ids.length - 1], 'leaps', 'the hardest level is last');
+  before('leaps', 'upper-lines');
+  before('reach-up', 'upper-octave'); // past the top of the octave, then living there
+  assert.equal(ids[ids.length - 1], 'upper-lines', 'the hardest level is last');
 
   const steps = (id: string) => LEVELS.find((level) => level.id === id)!.steps(60);
-  assert.deepEqual(steps('near-home').map((step) => step.midi), [62, 58, 64, 57]);
-  // A run of notes is one step, sung on cue after the three dots, a second a note.
+  assert.deepEqual(steps('near-home').map((step) => step.midi), [62, 58, 64, 57, 67, 55]);
+  // A run of notes is one step, its clock started by the voice, 0.8 seconds a note.
   const pairs = steps('two-notes');
-  assert.deepEqual(pairs.map((step) => step.phrase!.map((note) => note.midi)), [[60, 62], [60, 64], [64, 60]]);
-  assert.ok(pairs.every((step) => step.onCue === true && step.countdownMs === COUNTDOWN_MS));
-  assert.equal(stepLabel(pairs[0]), 'C4 D4');
-  assert.equal(stepPath(pairs[0])!.totalMs, 2000);
+  assert.deepEqual(pairs.map((step) => step.phrase!.map((note) => note.midi)), [[60, 64], [67, 60], [60, 69], [72, 67]]);
+  assert.ok(pairs.every((step) => step.onCue === undefined && step.countdownMs === undefined));
+  assert.ok(LEVELS.slice(1).every((level) => level.steps(60).every((step) => step.exactOctave === true)), 'only the played octave counts');
+  assert.equal(stepLabel(pairs[0]), 'C4 E4');
+  assert.equal(stepPath(pairs[0])!.totalMs, 1600);
   // Each rung asks for more notes, less time on each, or a wider spread.
   const shape = (id: string) => {
     const lines = steps(id).map((step) => step.phrase!);
@@ -1446,11 +1564,12 @@ function sing(
       spread: Math.max(...lines.flat().map((note) => note.midi)) - Math.min(...lines.flat().map((note) => note.midi)),
     };
   };
-  assert.deepEqual(shape('two-notes'), { notes: 2, ms: 1000, spread: 4 });
-  assert.deepEqual(shape('patterns'), { notes: 4, ms: 800, spread: 7 });
-  assert.deepEqual(shape('leaps'), { notes: 5, ms: 600, spread: 12 });
-  // The slides level: short slides first, then a fifth each way.
-  assert.deepEqual(steps('slides').map(stepLabel), ['C4 → D4', 'E4 → C4', 'C4 → G4', 'G4 → C4']);
+  assert.deepEqual(shape('two-notes'), { notes: 2, ms: 800, spread: 12 });
+  assert.deepEqual(shape('patterns'), { notes: 4, ms: 600, spread: 12 });
+  assert.deepEqual(shape('leaps'), { notes: 5, ms: 500, spread: 14 });
+  assert.deepEqual(shape('upper-lines'), { notes: 5, ms: 500, spread: 19 });
+  // The slides level: a fifth each way, then an octave.
+  assert.deepEqual(steps('slides').map(stepLabel), ['C4 → G4', 'G4 → C4', 'C4 → C5', 'C5 → E4']);
 
   // Singing a pattern level through, on the notes, passes it.
   const patterns = LEVELS.find((level) => level.id === 'patterns')!;
@@ -1459,7 +1578,7 @@ function sing(
   while (run.phase !== 'done') {
     run = runReducer(run, { type: 'listen', atMs: at });
     const path = stepPath(run.steps[run.index])!;
-    const from = at + COUNTDOWN_MS;
+    const from = at + 300; // comes in 0.3 seconds after the tone, and the clock starts then
     const index = run.index;
     for (let t = 0; run.phase === 'listening' && run.index === index; t += 50) {
       run = hear(run, hzOf(path.midiAt(t)), from + t);

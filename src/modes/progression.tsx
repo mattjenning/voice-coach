@@ -111,7 +111,7 @@ export default function ProgressionScreen() {
             ? level.title
             : level.id === 'home'
               ? `${level.title} needs ${level.passMark} of ${results.length}. Have another go.`
-              : `${level.title} needs ${level.passMark} of ${results.length}, or a C. Have another go.`
+              : `${level.title} needs ${level.passMark} of ${results.length} and a B, in the octave played. Have another go.`
         }>
         {foundHome && progress.home !== null && (
           <Card>

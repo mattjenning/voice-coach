@@ -9,7 +9,7 @@
  * Pure logic. The sound is made here as numbers; saving and playing it is
  * done elsewhere.
  */
-import { COUNTDOWN_MS, SLIDE_SHAPE, slideMs, slideStep, type Path, type Step } from './exercise.ts';
+import { SLIDE_SHAPE, SLIDE_WAIT_MS, slideMs, slideStep, type Path, type Step } from './exercise.ts';
 import { midiToHz, noteName } from './notes.ts';
 import { MAJOR_SCALE } from './quick.ts';
 import { overtoneGains, voiceSample } from './timbre.ts';
@@ -52,8 +52,8 @@ const SPEED_SPREAD = 0.75;
  * gliding at once (Matthew, 2026-12-09; until then each held its first note
  * for 0.6 to 1 second).
  *
- * Each slide starts on cue, after a half-second countdown, instead of waiting
- * for the singer.
+ * Each slide's clock starts the moment the singer's voice is heard (Matthew,
+ * 2026-12-10). Until then a countdown ran first and the clock started on cue.
  *
  * `random` is a function that returns a number from 0 up to 1, like
  * Math.random. It is passed in so a check can use a repeatable one.
@@ -77,7 +77,7 @@ export function slideSteps(
     const slide = step.slide!;
     // Whole tenths of a second, so the numbers stay tidy.
     slide.glideMs = Math.round(((SLIDE_SHAPE.glideMs + extraMs) * speed) / 100) * 100;
-    return { ...step, listenMs: slideMs(slide) + 1000, countdownMs: COUNTDOWN_MS, onCue: true };
+    return { ...step, listenMs: slideMs(slide) + SLIDE_WAIT_MS };
   };
 
   /** One slide's notes, as places on the scale. */

@@ -9,7 +9,7 @@ import { Spacing } from '@/constants/theme';
 import { usePasses, useSongOctave } from '@/hooks/use-passes';
 import { modePages } from '@/hooks/mode-pages';
 import { useTheme } from '@/hooks/use-theme';
-import type { StepResult } from '@/lib/exercise';
+import { SONG_GRADING, type StepResult } from '@/lib/exercise';
 import { noteName } from '@/lib/notes';
 import {
   AMAZING_GRACE,
@@ -112,7 +112,7 @@ export default function SongScreen() {
         subtitle={
           songMastered(passes)
             ? `Every line has ${PASSES_TO_MASTER} clean passes. ${SONG.title} is mastered.`
-            : `A line is clean when at least 70% of it is on the notes and in time.`
+            : `A line is clean when at least ${SONG_GRADING.cleanScore}% of it is on the notes and in time.`
         }>
         <ReportCard notes title={line === null ? SONG.title : SONG.lines[line].words} results={results} />
         <Button primary label="Sing it again" onPress={() => sing(line)} />

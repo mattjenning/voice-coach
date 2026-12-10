@@ -7,7 +7,7 @@
  *
  * Pure logic and data. No screen, microphone or storage code.
  */
-import { SLIDE_PASS_SCORE, phraseStep, type PhraseNote, type Step, type StepResult } from './exercise.ts';
+import { SONG_GRADING, phraseStep, type PhraseNote, type Step, type StepResult } from './exercise.ts';
 
 export type SongLine = { words: string; notes: PhraseNote[] };
 export type Song = { id: string; title: string; credit: string; lines: SongLine[] };
@@ -77,7 +77,7 @@ export function parseOctave(text: string | null): Octave {
 
 /** One line of a song as a step. Its name on screen is "Line 2" and so on. */
 export function lineStep(song: Song, index: number): Step {
-  return phraseStep(`Line ${index + 1}`, song.lines[index].notes);
+  return { ...phraseStep(`Line ${index + 1}`, song.lines[index].notes), songLine: true };
 }
 
 /** The whole song, a line at a time. */
@@ -85,9 +85,9 @@ export function songSteps(song: Song): Step[] {
   return song.lines.map((_, index) => lineStep(song, index));
 }
 
-/** A line is sung cleanly when most of it was on the notes and in time. */
+/** A line is sung cleanly when most of it was on the notes and in time: 60% since 2026-12-10. */
 export function isClean(result: StepResult): boolean {
-  return (result.score ?? 0) >= SLIDE_PASS_SCORE;
+  return (result.score ?? 0) >= SONG_GRADING.cleanScore;
 }
 
 /** Clean passes so far for each line of a song. */
