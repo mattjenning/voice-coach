@@ -12,9 +12,8 @@
  * (2026-11-24), not by guesswork:
  *
  *   1. How many different notes. One note is easiest, then two, then a
- *      pattern of four (Demorest and Pfordresher 2015: students, about half
- *      of them self-described poor singers, sang 74% of single notes within
- *      half a semitone, 60% of two-note sequences and 46% of four-note
+ *      pattern of four (Demorest and Pfordresher 2015: untrained students
+ *      sang 74% of single notes within half a semitone, 60% of two-note sequences and 46% of four-note
  *      patterns).
  *   2. How far from the comfortable note. Weaker singers drift back toward
  *      it: flat above it, sharp below it (Pfordresher and Brown 2007).
