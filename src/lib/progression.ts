@@ -27,6 +27,11 @@
  * Which way a line turns matters little: both groups got the direction
  * right 92% of the time. So no level is built around direction alone.
  *
+ * The high levels stop below the singer's own top easy note (2026-12-22).
+ * No study found says that singing in the octave above home widens a range,
+ * or how much of it is safe, so the app measures what is easy first and asks
+ * for nothing above it. See `Progress.top` and `levelShift`.
+ *
  * Pure logic. No screen, microphone or storage code.
  */
 import {
@@ -35,6 +40,7 @@ import {
   noteStep,
   phraseStep,
   slideStep,
+  stepPath,
   type Step,
   type StepResult,
 } from './exercise.ts';
@@ -52,6 +58,8 @@ export type Progress = {
   /** The lowest and highest notes ever matched, in the octave really sung. */
   lowestSung: number | null;
   highestSung: number | null;
+  /** The highest note that still feels easy, measured before the first high level. Null until then. */
+  top: number | null;
 };
 
 export const NEW_PROGRESS: Progress = {
@@ -60,6 +68,7 @@ export const NEW_PROGRESS: Progress = {
   longestHoldMs: 0,
   lowestSung: null,
   highestSung: null,
+  top: null,
 };
 
 export type Level = {
@@ -73,6 +82,11 @@ export type Level = {
   steps: (home: number) => Step[];
   /** Matched steps needed to pass. */
   passMark: number;
+  /**
+   * A high level (2026-12-22): it needs the top easy note measured first,
+   * and opens with a word about strain.
+   */
+  high?: boolean;
 };
 
 /**
@@ -195,6 +209,7 @@ export const LEVELS: Level[] = [
     trains: 'Intervals: landing on a distant note without sliding up to it.',
     steps: (home) => notes(home, [0, 7, 0, 12, 0, 14, 2, 16]),
     passMark: 7,
+    high: true,
   },
   {
     id: 'slides',
@@ -227,6 +242,7 @@ export const LEVELS: Level[] = [
     trains: 'The top of your range, where most voices change gear.',
     steps: (home) => notes(home, [7, 9, 11, 12, 14, 16]),
     passMark: 6,
+    high: true,
   },
   {
     id: 'leaps',
@@ -240,6 +256,7 @@ export const LEVELS: Level[] = [
       line(home, [4, 12, 9, 14, 12], 500),
     ],
     passMark: 3,
+    high: true,
   },
   {
     id: 'upper-octave',
@@ -248,6 +265,7 @@ export const LEVELS: Level[] = [
     trains: 'Singing above your comfortable range, in the real octave. Most voices change gear here.',
     steps: (home) => notes(home, [12, 14, 16, 17, 19, 17, 16, 14, 12]),
     passMark: 8,
+    high: true,
   },
   {
     id: 'upper-hold',
@@ -256,6 +274,7 @@ export const LEVELS: Level[] = [
     trains: 'Steady breath at the top of your voice, where the pitch wants to sag.',
     steps: (home) => longHold(home, 12, 5),
     passMark: 1,
+    high: true,
   },
   {
     id: 'upper-lines',
@@ -269,6 +288,7 @@ export const LEVELS: Level[] = [
       line(home, [0, 7, 12, 19, 12], 500),
     ],
     passMark: 3,
+    high: true,
   },
 ];
 
@@ -291,6 +311,75 @@ export function usableHome(sungMidi: number): number {
   return home;
 }
 
+/**
+ * Levels stop this far below the top easy note, in semitones: one step of the
+ * scale. Claude's choice, not a finding: a note reached once on a slide is
+ * harder to land on again and again.
+ */
+export const TOP_MARGIN = 2;
+
+/** The highest note any level may ask for, or null before the top note is measured. */
+export function ceiling(progress: Progress): number | null {
+  return progress.top === null ? null : progress.top - TOP_MARGIN;
+}
+
+/** The lowest and highest notes of a level, in semitones from home. */
+export function levelSpan(level: Level): { lowest: number; highest: number } {
+  const home = 60;
+  const ends = level.steps(home).flatMap((step) => {
+    const path = stepPath(step);
+    if (path !== null) return [path.lowest, path.highest];
+    return step.midi === null ? [home] : [step.midi];
+  });
+  return { lowest: Math.min(...ends) - home, highest: Math.max(...ends) - home };
+}
+
+/**
+ * How many semitones a level is moved down so its top note stays at or under
+ * the ceiling. The whole level moves, so its tunes keep their shape. It is
+ * never moved up.
+ */
+export function levelShift(progress: Progress, level: Level): number {
+  const top = ceiling(progress);
+  if (top === null || progress.home === null || level.id === 'home') return 0;
+  return Math.max(0, progress.home + levelSpan(level).highest - top);
+}
+
+/**
+ * True if a level cannot fit this voice yet: moved down far enough to clear
+ * the ceiling, it would fall below the lowest note the course asks for. Such
+ * a level waits, and does not hold up the ones after it.
+ */
+export function outOfReach(progress: Progress, level: Level): boolean {
+  const shift = levelShift(progress, level);
+  return shift > 0 && levelSpan(level).lowest - shift < -LOWEST_BELOW_HOME;
+}
+
+/**
+ * The top easy note from the two tries at it: the lower of the two, because
+ * that is the note reached both times. Null unless both tries found one above
+ * the home note.
+ */
+export function foundTop(results: StepResult[], home: number): number | null {
+  const tops = results.map((result) => (result.matched ? result.sungMidi : null));
+  if (tops.length === 0 || tops.some((top) => top === null)) return null;
+  const top = Math.min(...(tops as number[]));
+  return top > home ? top : null;
+}
+
+/**
+ * What to sing instead after a high level goes badly: the nearest earlier
+ * level that is open and does not go as high. Null if there is none.
+ */
+export function easierLevel(progress: Progress, level: Level): Level | null {
+  const height = (each: Level) => levelSpan(each).highest - levelShift(progress, each);
+  const at = LEVELS.indexOf(level);
+  for (let i = at - 1; i > 0; i--) {
+    if (isOpen(progress, LEVELS[i]) && height(LEVELS[i]) < height(level)) return LEVELS[i];
+  }
+  return null;
+}
+
 export function isPassed(progress: Progress, level: Level): boolean {
   return progress.passed.includes(level.id);
 }
@@ -298,21 +387,24 @@ export function isPassed(progress: Progress, level: Level): boolean {
 /**
  * A level is open when it is the first, when the one before it is passed, or
  * when it is passed itself. The last case keeps a level open for a singer who
- * passed it before a new level was added in front of it.
+ * passed it before a new level was added in front of it. A level out of this
+ * voice's reach is never open, and the one after it does not wait for it.
  */
 export function isOpen(progress: Progress, level: Level): boolean {
-  const at = LEVELS.indexOf(level);
-  return at === 0 || isPassed(progress, level) || isPassed(progress, LEVELS[at - 1]);
+  if (outOfReach(progress, level)) return false;
+  let before = LEVELS.indexOf(level) - 1;
+  while (before >= 0 && !isPassed(progress, LEVELS[before]) && outOfReach(progress, LEVELS[before])) before--;
+  return before < 0 || isPassed(progress, level) || isPassed(progress, LEVELS[before]);
 }
 
-/** The first level not yet passed, or null when all are done. */
+/** The first level not yet passed that this voice can reach, or null when there is none. */
 export function nextLevel(progress: Progress): Level | null {
-  return LEVELS.find((level) => !isPassed(progress, level)) ?? null;
+  return LEVELS.find((level) => !isPassed(progress, level) && !outOfReach(progress, level)) ?? null;
 }
 
-/** The steps of a level for this singer. Level 1 needs no home note. */
+/** The steps of a level for this singer, under their ceiling. Level 1 needs no home note. */
 export function levelSteps(progress: Progress, level: Level): Step[] {
-  return level.steps(progress.home ?? 0);
+  return level.steps((progress.home ?? 0) - levelShift(progress, level));
 }
 
 /** The score a level needs, on top of its pass mark: a B (2026-12-10). */
@@ -345,7 +437,7 @@ export function applyResults(progress: Progress, level: Level, results: StepResu
   }
   const passed =
     passedNow && !progress.passed.includes(level.id) ? [...progress.passed, level.id] : progress.passed;
-  return { home, passed, longestHoldMs, lowestSung, highestSung };
+  return { ...progress, home, passed, longestHoldMs, lowestSung, highestSung };
 }
 
 export type Achievement = { title: string; detail: string; earned: boolean };
@@ -383,6 +475,7 @@ export function parseProgress(text: string | null): Progress {
       longestHoldMs: number(saved.longestHoldMs) ?? 0,
       lowestSung: number(saved.lowestSung),
       highestSung: number(saved.highestSung),
+      top: number(saved.top),
     };
   } catch {
     return NEW_PROGRESS;

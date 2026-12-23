@@ -51,6 +51,13 @@ export type Step = {
   /** Set for a loudness step: the singer is judged on how loud they sing, not on the note. */
   volume?: Volume;
   /**
+   * Set for finding the singer's top easy note (since 2026-12-22): no tone
+   * plays, the singer slides up from an easy note and holds the last one that
+   * still feels easy. The highest note held is the answer. `homeMidi` only
+   * sets where the drawing starts.
+   */
+  reach?: { homeMidi: number };
+  /**
    * A short countdown before listening starts. Nothing sung during it counts.
    * No mode uses one since 2026-12-10 (Matthew: start as soon as the voice is
    * heard); the engine still supports it.
@@ -127,6 +134,26 @@ export function volumeSteps(): Step[] {
     match('Very loud', 0.95),
     match('Very soft', 0.05),
   ];
+}
+
+/** Hold a note this long for it to count as reached. Passing through it on the way up does not. */
+export const REACH_HOLD_MS = 1000;
+/** While holding, the voice may wander this far either side of where the hold began. */
+const REACH_WANDER_SEMITONES = 1;
+/** Once a note has been reached, this much silence ends the try. */
+export const REACH_QUIET_MS = 1500;
+const REACH_LISTEN_MS = 15_000;
+
+/** Two tries at finding the top easy note. See `foundTop` in progression.ts for how they are read. */
+export function reachSteps(homeMidi: number): Step[] {
+  const step: Step = {
+    midi: null,
+    holdMs: REACH_HOLD_MS,
+    listenMs: REACH_LISTEN_MS,
+    reach: { homeMidi },
+    name: 'Top note',
+  };
+  return [step, { ...step }];
 }
 
 /** Where a loudness in decibels sits in a singer's range: 0 is their softest, 1 their loudest. */
@@ -388,6 +415,9 @@ export type Run = {
   voicedAt: number | null;
   /** The sung pitch over the slide, for drawing: time since the start, and note number. */
   trace: { tMs: number; midi: number }[];
+  /** While finding the top easy note: the hold in progress, and the highest note held so far. */
+  reaching: { from: number; sum: number; count: number; sinceMs: number } | null;
+  topHeld: number | null;
   results: StepResult[];
 };
 
@@ -422,6 +452,8 @@ const STEP_START = {
   loudness: null,
   levels: [] as number[],
   volumeGap: null,
+  reaching: null,
+  topHeld: null,
 };
 
 export const NO_RUN: Run = {
@@ -485,6 +517,16 @@ function advance(run: Run, result: StepResult): Run {
 function endStep(run: Run, matched: boolean): Run {
   const step = run.steps[run.index];
   if (step.volume !== undefined) return endVolume(run, step, step.volume);
+  if (step.reach !== undefined) {
+    return advance(run, {
+      step,
+      matched: run.topHeld !== null,
+      closestCents: null,
+      sungMidi: run.topHeld,
+      heldMs: 0,
+      score: run.topHeld === null ? 0 : 100,
+    });
+  }
   const path = stepPath(step);
   if (path !== null) return endPath(run, step, path);
   const sungHz = run.closestHz;
@@ -719,6 +761,34 @@ function hearAnyNote(run: Run, step: Step, hz: number | null, atMs: number): Run
   };
 }
 
+/**
+ * Follow the voice up while it looks for its top easy note. Only a note held
+ * steady for a second counts, so sliding through a note, a squeak at the top
+ * or one wrong reading does not. The average over the hold is the note.
+ */
+function hearReach(run: Run, hz: number | null, atMs: number): Run {
+  if (hz === null) {
+    const gap = run.voicedAt === null || atMs - run.voicedAt > VOICE_GAP_MS;
+    return { ...run, hz, reaching: gap ? null : run.reaching, clockMs: atMs };
+  }
+  const exact = hzToMidi(hz);
+  const holding = run.reaching !== null && Math.abs(exact - run.reaching.from) <= REACH_WANDER_SEMITONES;
+  const reaching =
+    holding && run.reaching !== null
+      ? { ...run.reaching, sum: run.reaching.sum + exact, count: run.reaching.count + 1 }
+      : { from: exact, sum: exact, count: 1, sinceMs: atMs };
+  const held = atMs - reaching.sinceMs >= REACH_HOLD_MS;
+  const note = Math.round(reaching.sum / reaching.count);
+  return {
+    ...run,
+    hz,
+    reaching,
+    topHeld: held ? Math.max(run.topHeld ?? note, note) : run.topHeld,
+    voicedAt: atMs,
+    clockMs: atMs,
+  };
+}
+
 export function runReducer(run: Run, event: RunEvent): Run {
   switch (event.type) {
     case 'start':
@@ -750,6 +820,12 @@ export function runReducer(run: Run, event: RunEvent): Run {
         const heard = hearVolume(run, step, step.volume, event.hz, event.db, event.atMs);
         const finished = step.volume.kind === 'match' && heard.hold.done;
         return finished || event.atMs >= run.deadlineMs ? endVolume(heard, step, step.volume) : heard;
+      }
+      if (step.reach !== undefined) {
+        const heard = hearReach(run, event.hz, event.atMs);
+        const rested =
+          heard.topHeld !== null && heard.voicedAt !== null && event.atMs - heard.voicedAt >= REACH_QUIET_MS;
+        return rested || event.atMs >= run.deadlineMs ? endStep(heard, false) : heard;
       }
       const path = stepPath(step);
       if (path !== null) {

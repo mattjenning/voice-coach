@@ -48,6 +48,7 @@ import {
   phraseStep,
   COUNTDOWN_MS,
   countdownShare,
+  reachSteps,
   runReducer,
   timeLeftMs,
   type Run,
@@ -59,9 +60,15 @@ import {
   NEW_PROGRESS,
   achievements,
   applyResults,
+  ceiling,
   didPass,
+  easierLevel,
+  foundTop,
   isOpen,
+  levelShift,
+  levelSpan,
   levelSteps,
+  outOfReach,
   nextLevel,
   parseProgress,
   usableHome,
@@ -86,6 +93,19 @@ import {
   streakNow,
 } from '../src/lib/daily.ts';
 import { voiceStart } from '../src/lib/quick.ts';
+import {
+  CHECKUP_DAYS,
+  NEW_CHECKUPS,
+  addCheckup,
+  checkupBase,
+  checkupDue,
+  checkupLine,
+  checkupSteps,
+  nextCheckupDay,
+  parseCheckups,
+  scoreCheckup,
+  shortDay,
+} from '../src/lib/checkup.ts';
 import {
   AMAZING_GRACE,
   OCTAVES,
@@ -1720,6 +1740,152 @@ function sing(
   assert.deepEqual(parseDaily('null'), NEW_DAILY);
   assert.deepEqual(parseDaily(JSON.stringify(restart.daily)), restart.daily);
   assert.deepEqual(parseDaily('{"lastDay":"yesterday","streak":9,"levels":{"hits":"extreme"}}'), NEW_DAILY);
+}
+
+{
+  // Finding the top easy note (2026-12-22): only a note held for a second counts.
+  /** Sing one try: `pitch` gives the note at a moment, or null for silence. */
+  const tryIt = (pitch: (ms: number) => number | null) => {
+    let r = runReducer(NO_RUN, { type: 'start', steps: reachSteps(50).slice(0, 1) });
+    r = runReducer(r, { type: 'listen', atMs: 0 });
+    let at = 0;
+    for (; r.phase === 'listening'; at += 100) {
+      const midi = pitch(at);
+      r = hear(r, midi === null ? null : hzOf(midi), at);
+    }
+    return { ...r.results[0], endedMs: at };
+  };
+  // Up from home over 4 seconds, hold G4 for 2 with a wobble, stop.
+  const slideAndHold = (from: number, to: number) => (ms: number) =>
+    ms < 4000 ? from + ((to - from) * ms) / 4000 : ms < 6000 ? to + 0.4 * Math.sin(ms / 30) : null;
+  const good = tryIt(slideAndHold(50, 67));
+  assert.equal(good.sungMidi, 67);
+  assert.ok(good.matched && good.endedMs < 8500, `ends soon after the voice stops (${good.endedMs})`);
+  // A slide straight through with a squeak at the top holds nothing.
+  assert.equal(tryIt((ms) => (ms < 2000 ? 50 + ms / 100 : ms < 2300 ? 80 : null)).sungMidi, null);
+  // One wrong reading an octave up does not count, and a held start note is beaten by a higher one.
+  assert.equal(tryIt((ms) => (ms === 5000 ? 79 : slideAndHold(50, 67)(ms - 1500) ?? (ms < 1500 ? 50 : null))).sungMidi, 67);
+  assert.equal(tryIt(() => null).matched, false, 'silence finds nothing');
+  // The answer is the lower of two tries, and needs both.
+  const found = (a: number | null, b: number | null) =>
+    foundTop([a, b].map((midi) => ({ ...good, matched: midi !== null, sungMidi: midi })), 50);
+  assert.equal(found(67, 71), 67);
+  assert.equal(found(67, null), null);
+  assert.equal(found(50, 67), null, 'home itself is not a top note');
+  assert.equal(foundTop([], 50), null);
+}
+
+{
+  // Nothing goes above the ceiling, for any home and top note, and no level falls below the course.
+  const highest = (step: Step) => stepPath(step)?.highest ?? step.midi ?? 0;
+  const lowest = (step: Step) => stepPath(step)?.lowest ?? step.midi ?? 0;
+  for (const level of LEVELS) {
+    assert.equal(level.high === true, levelSpan(level).highest > 12 || level.id === 'upper-hold', `${level.id} high`);
+  }
+  for (const home of [43, 50, 57, 65]) {
+    const before: Progress = { ...NEW_PROGRESS, home, passed: ['home'] };
+    for (const level of LEVELS) assert.equal(levelShift(before, level), 0, 'not measured: nothing moves');
+    for (let top = home + 1; top <= home + 30; top++) {
+      const progress = { ...before, top };
+      for (const level of LEVELS.slice(1)) {
+        if (outOfReach(progress, level)) {
+          assert.ok(!isOpen({ ...progress, passed: LEVELS.map((each) => each.id) }, level));
+          continue;
+        }
+        for (const step of levelSteps(progress, level)) {
+          assert.ok(highest(step) <= ceiling(progress)!, `${level.id} home ${home} top ${top}`);
+          assert.ok(lowest(step) >= home - 7, `${level.id} home ${home} top ${top} low`);
+        }
+      }
+    }
+    // With room to spare, the course is as written.
+    const free = { ...before, top: home + 21 };
+    assert.ok(LEVELS.every((level) => levelShift(free, level) === 0));
+    assert.ok(levelShift({ ...before, top: home + 20 }, LEVELS[17]) === 1);
+  }
+  // A level too high for a voice does not hold up the ones after it.
+  const low: Progress = { ...NEW_PROGRESS, home: 50, top: 60, passed: LEVELS.slice(0, 9).map((level) => level.id) };
+  const jumps = LEVELS.find((level) => level.id === 'jumps')!;
+  assert.ok(outOfReach(low, jumps) && !isOpen(low, jumps));
+  assert.equal(nextLevel(low)?.id, 'slides');
+  assert.ok(isOpen(low, LEVELS.find((level) => level.id === 'slides')!));
+  assert.ok(!isOpen(low, LEVELS.find((level) => level.id === 'hold-10')!), 'but skips no more than that');
+  // After a high level goes badly, the one offered is open and lower.
+  const all: Progress = { ...NEW_PROGRESS, home: 50, passed: LEVELS.map((level) => level.id) };
+  for (const top of [62, 66, 71]) {
+    for (const level of LEVELS.filter((each) => each.high)) {
+      const progress = { ...all, top };
+      if (outOfReach(progress, level)) continue;
+      const lower = easierLevel(progress, level)!;
+      const height = (each: (typeof LEVELS)[number]) => Math.max(...levelSteps(progress, each).map(highest));
+      assert.ok(isOpen(progress, lower) && height(lower) < height(level), `${level.id} offers ${lower.id}`);
+    }
+  }
+  // Singing a level keeps the top note, and it survives being saved. An older save has none.
+  const kept = applyResults({ ...all, top: 66 }, LEVELS[1], []);
+  assert.equal(kept.top, 66);
+  assert.equal(parseProgress(JSON.stringify(kept)).top, 66);
+  assert.equal(parseProgress('{"home":50,"passed":["home"]}').top, null);
+}
+
+{
+  // The check-up: the same test every time, inside one octave, about two minutes.
+  const steps = checkupSteps(50);
+  assert.deepEqual(steps, checkupSteps(50));
+  assert.deepEqual(steps.map((step) => step.phrase!.length), [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4]);
+  const inKey = new Set([-5, -3, -1, 0, 2, 4, 6, 7]);
+  assert.ok(steps.every((step) => step.phrase!.every((note) => inKey.has(note.midi - 50))));
+  const playedMs = steps.reduce((sum, step) => sum + stepPath(step)!.totalMs, 0);
+  const wholeMs = playedMs * 2 + steps.length * 1500; // heard, sung, and time to come in
+  assert.ok(wholeMs > 60_000 && wholeMs < 130_000, `about two minutes (${wholeMs})`);
+
+  /** Sing the whole test `cents` off every note. Null for silence. */
+  const singAll = (cents: number | null) => {
+    let run = runReducer(NO_RUN, { type: 'start', steps });
+    let at = 0;
+    while (run.phase !== 'done') {
+      run = runReducer(run, { type: 'listen', atMs: at });
+      const path = stepPath(run.steps[run.index])!;
+      const index = run.index;
+      const from = at + 300;
+      for (let t = 0; run.phase === 'listening' && run.index === index; t += 50) {
+        run = hear(run, cents === null ? null : hzOf(path.midiAt(t) + cents / 100), from + t);
+        at = from + t;
+      }
+      at += 1000;
+    }
+    return scoreCheckup(run.results, '2026-12-23');
+  };
+  assert.deepEqual(singAll(0), { day: '2026-12-23', score: 100, one: 100, two: 100, four: 100 });
+  assert.equal(singAll(45)!.score, 100, 'within half a semitone is right');
+  assert.ok(singAll(60)!.score < 10, 'outside it is not');
+  assert.equal(singAll(null), null, 'silence is not a score of nothing');
+  assert.equal(scoreCheckup([], '2026-12-23'), null);
+
+  // Every four weeks, over a new year and a clock change.
+  const taken = (day: string, score: number) => ({ day, score, one: score, two: score, four: score });
+  assert.equal(CHECKUP_DAYS, 28);
+  assert.ok(checkupDue(NEW_CHECKUPS, '2026-12-23'));
+  let log = addCheckup(NEW_CHECKUPS, 50, taken('2026-12-23', 60));
+  assert.equal(nextCheckupDay(log), '2027-01-20');
+  assert.ok(!checkupDue(log, '2027-01-19') && checkupDue(log, '2027-01-20') && checkupDue(log, '2027-03-01'));
+  assert.equal(nextCheckupDay(addCheckup(NEW_CHECKUPS, 50, taken('2027-03-01', 60))), '2027-03-29');
+  assert.equal(shortDay('2027-01-20'), 'Jan 20');
+  // The same day again takes the first one's place. The base note never moves.
+  log = addCheckup(log, 50, taken('2026-12-23', 64));
+  assert.deepEqual(log.results.map((each) => each.score), [64]);
+  assert.equal(checkupBase(log, 57, 80), 50);
+  assert.equal(checkupBase(NEW_CHECKUPS, 57, null), 57);
+  assert.equal(checkupBase(NEW_CHECKUPS, 50, 57), 48, 'kept under the top easy note');
+  assert.match(checkupLine(log)!, /starting point/);
+  log = addCheckup(log, 50, taken('2027-01-20', 65));
+  assert.match(checkupLine(log)!, /^Up 1 point since .*third/);
+  log = addCheckup(log, 50, taken('2027-02-17', 60));
+  assert.equal(checkupLine(log), 'Down 4 points since your first check-up.');
+  assert.deepEqual(parseCheckups(JSON.stringify(log)), log);
+  for (const bad of [null, 'null', 'not json', '{"base":50}', '{"base":50,"results":[{"day":"x"}]}']) {
+    assert.deepEqual(parseCheckups(bad), NEW_CHECKUPS);
+  }
 }
 
 console.log(

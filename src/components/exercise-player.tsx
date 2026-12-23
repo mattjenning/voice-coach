@@ -33,10 +33,13 @@ const begin = (steps: Step[]): Run => runReducer(NO_RUN, { type: 'start', steps 
  */
 export function ExercisePlayer({
   steps,
+  hidden = false,
   onDone,
   onQuit,
 }: {
   steps: Step[];
+  /** Show nothing about how the singing is going: for the check-up. */
+  hidden?: boolean;
   onDone: (results: StepResult[]) => void;
   onQuit: () => void;
 }) {
@@ -123,7 +126,7 @@ export function ExercisePlayer({
 
   return (
     <>
-      <RunView run={run} />
+      <RunView run={run} hidden={hidden} />
       <Button label="Stop" onPress={quit} />
     </>
   );

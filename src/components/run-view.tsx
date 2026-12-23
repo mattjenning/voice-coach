@@ -16,7 +16,7 @@ import {
   type Volume,
 } from '@/lib/exercise';
 import { HOLD, formatOctaves, type TargetReading } from '@/lib/hold';
-import { formatCents, nearestNote } from '@/lib/notes';
+import { formatCents, hzToMidi, nearestNote, noteName } from '@/lib/notes';
 import { noteScore, scoreGrade } from '@/lib/report';
 import { stepLabel } from '@/lib/slide';
 
@@ -314,8 +314,56 @@ function PathField({ run, path, countdown }: { run: Run; path: Path; countdown: 
   );
 }
 
-/** One square per step, in the color of its grade once sung, outlined for the one in play. */
-function StepMarks({ run }: { run: Run }) {
+/** How far below home and above it the top-note field reaches, in semitones. */
+const REACH_BELOW = 5;
+const REACH_ABOVE = 26;
+
+/**
+ * The field for finding the top easy note. Pitch runs up it, the ball is the
+ * voice, and a line marks the highest note held so far.
+ */
+function ReachField({ run, homeMidi }: { run: Run; homeMidi: number }) {
+  const theme = useTheme();
+  const up = (midi: number) => percent((midi - homeMidi + REACH_BELOW) / (REACH_BELOW + REACH_ABOVE));
+  return (
+    <View style={[styles.field, { backgroundColor: theme.field }]}>
+      {run.topHeld !== null && (
+        <>
+          <View style={[styles.reached, { backgroundColor: theme.tune, height: up(run.topHeld) }]} />
+          <View style={[styles.noteLine, { backgroundColor: theme.onTune, bottom: up(run.topHeld) }]} />
+        </>
+      )}
+      {run.hz !== null && (
+        <View
+          style={[
+            styles.mark,
+            { bottom: up(hzToMidi(run.hz)), backgroundColor: theme.voice, borderColor: theme.onTune },
+          ]}
+        />
+      )}
+      <ThemedText type="small" style={[styles.edge, styles.edgeTop, { color: theme.onTune }]}>
+        higher
+      </ThemedText>
+    </View>
+  );
+}
+
+/** The field with nothing on it but the time going by: no path, no ball, no color for how it went. */
+function HiddenField({ share }: { share: number }) {
+  const theme = useTheme();
+  return (
+    <View style={[styles.field, styles.hiddenField, { backgroundColor: theme.backgroundElement }]}>
+      <View style={[styles.flood, { backgroundColor: theme.textSecondary, opacity: 0.35, width: percent(share) }]} />
+      <ThemedText themeColor="textSecondary">Pitch display off</ThemedText>
+    </View>
+  );
+}
+
+/**
+ * One square per step, in the color of its grade once sung, outlined for the one in play.
+ * When the display is `hidden`, a sung step is plain: its color would give the score away.
+ */
+function StepMarks({ run, hidden }: { run: Run; hidden: boolean }) {
   const theme = useTheme();
   return (
     <View style={styles.marks}>
@@ -323,7 +371,7 @@ function StepMarks({ run }: { run: Run }) {
         const result = run.results[i];
         const current = i === run.index && result === undefined;
         const fill =
-          result === undefined ? 'transparent' : gradeColor(scoreGrade(noteScore(result)), theme);
+          result === undefined ? 'transparent' : hidden ? theme.textSecondary : gradeColor(scoreGrade(noteScore(result)), theme);
         return (
           <View
             key={i}
@@ -340,7 +388,7 @@ function StepMarks({ run }: { run: Run }) {
   );
 }
 
-export function RunView({ run }: { run: Run }) {
+export function RunView({ run, hidden = false }: { run: Run; hidden?: boolean }) {
   const theme = useTheme();
   const step = run.steps[run.index];
   if (step === undefined) return null;
@@ -379,11 +427,24 @@ export function RunView({ run }: { run: Run }) {
     }
   }
 
+  if (step.reach !== undefined) {
+    if (phase !== 'listening') detail = 'Get ready.';
+    else if (run.topHeld === null) detail = 'Start easy, slide up gently, and hold your last easy note.';
+    else detail = `${noteName(run.topHeld)} held. Go higher only if it feels easy. If not, go quiet.`;
+  }
+  if (hidden) detail = phase === 'listening' ? 'Your turn. Sing it back by ear.' : 'Listen.';
+
   // The countdown before a step: the field's yellow starts full and empties in time with it.
   const left = countdownShare(run);
   const countdown: Countdown | null =
     left > 0 && run.countdownUntil !== null ? { untilMs: run.countdownUntil, share: left } : null;
   if (countdown !== null) detail = 'Get ready.';
+
+  /** With the display off, only how far through the tune the clock is. */
+  const hiddenShare =
+    path === null || run.slideStartedAt === null || run.clockMs === null
+      ? 0
+      : (run.clockMs - run.slideStartedAt) / path.totalMs;
 
   let count = ' ';
   if (phase === 'listening' && countdown === null) {
@@ -398,7 +459,11 @@ export function RunView({ run }: { run: Run }) {
       <View style={styles.head}>
         <View style={styles.headText}>
           <ThemedText type="small" themeColor="textSecondary">
-            {volume !== undefined
+            {hidden
+              ? 'Sing it back'
+              : step.reach !== undefined
+              ? 'Slide up'
+              : volume !== undefined
               ? 'Match the volume'
               : anyNote
                 ? 'Your note'
@@ -414,11 +479,11 @@ export function RunView({ run }: { run: Run }) {
           <ThemedText
             numberOfLines={1}
             adjustsFontSizeToFit
-            style={slide || volume !== undefined ? styles.slideTarget : styles.target}>
-            {stepLabel(step)}
+            style={slide || volume !== undefined || step.reach !== undefined ? styles.slideTarget : styles.target}>
+            {hidden ? 'By ear' : stepLabel(step)}
           </ThemedText>
         </View>
-        <View style={styles.sungBlock}>
+        {!hidden && <View style={styles.sungBlock}>
           <ThemedText type="small" themeColor="textSecondary">
             You
           </ThemedText>
@@ -429,11 +494,15 @@ export function RunView({ run }: { run: Run }) {
             ]}>
             {sung === null ? '–' : sung.name}
           </ThemedText>
-        </View>
+        </View>}
       </View>
 
       <View>
-        {volume !== undefined ? (
+        {hidden ? (
+          <HiddenField share={hiddenShare} />
+        ) : step.reach !== undefined ? (
+          <ReachField run={run} homeMidi={step.reach.homeMidi} />
+        ) : volume !== undefined ? (
           <VolumeField volume={volume} loudness={run.loudness} flood={holdShare} countdown={countdown} />
         ) : path !== null ? (
           <PathField run={run} path={path} countdown={countdown} />
@@ -446,7 +515,11 @@ export function RunView({ run }: { run: Run }) {
         <ThemedText style={styles.detail}>{detail}</ThemedText>
         <View style={styles.between}>
           <ThemedText type="smallBold">
-            {volume !== undefined && volume.kind !== 'match'
+            {hidden
+              ? ' '
+              : step.reach !== undefined
+              ? `Highest held: ${run.topHeld === null ? 'none yet' : noteName(run.topHeld)}`
+              : volume !== undefined && volume.kind !== 'match'
               ? 'Learning your range'
               : slide
               ? `On the line ${onLine}%`
@@ -458,7 +531,7 @@ export function RunView({ run }: { run: Run }) {
         </View>
       </View>
 
-      {run.steps.length > 1 && <StepMarks run={run} />}
+      {run.steps.length > 1 && <StepMarks run={run} hidden={hidden} />}
     </View>
   );
 }
@@ -495,6 +568,16 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
     bottom: 0,
+  },
+  reached: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  hiddenField: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   noteLine: {
     position: 'absolute',

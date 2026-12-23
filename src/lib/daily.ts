@@ -68,7 +68,7 @@ export function dayKey(date: Date): string {
 }
 
 /** Whole days from one day key to a later one. Noon is used so a clock change cannot shift the count. */
-function daysApart(from: string, to: string): number {
+export function daysApart(from: string, to: string): number {
   const noon = (key: string) => new Date(`${key}T12:00:00`).getTime();
   return Math.round((noon(to) - noon(from)) / 86_400_000);
 }

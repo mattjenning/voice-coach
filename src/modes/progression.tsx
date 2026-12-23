@@ -9,7 +9,7 @@ import { Spacing } from '@/constants/theme';
 import { useProgress } from '@/hooks/use-progress';
 import { modePages } from '@/hooks/mode-pages';
 import { useTheme } from '@/hooks/use-theme';
-import type { StepResult } from '@/lib/exercise';
+import { reachSteps, type StepResult } from '@/lib/exercise';
 import { noteName } from '@/lib/notes';
 import {
   COMING_LEVELS,
@@ -17,11 +17,16 @@ import {
   NEW_PROGRESS,
   achievements,
   applyResults,
+  ceiling,
   didPass,
+  easierLevel,
+  foundTop,
   isOpen,
   isPassed,
+  levelShift,
   levelSteps,
   nextLevel,
+  outOfReach,
   type Level,
   type Progress,
 } from '@/lib/progression';
@@ -33,11 +38,23 @@ import {
  */
 type View_ =
   | { name: 'path' }
+  /** About to look for the top easy note. `then` is the level that asked for it. */
+  | { name: 'top'; then: Level | null; missed: boolean }
+  | { name: 'finding'; then: Level | null }
+  | { name: 'found'; then: Level | null }
+  /** A high level, about to start: a word about strain first. */
+  | { name: 'ready'; level: Level }
   | { name: 'singing'; level: Level }
   | { name: 'result'; level: Level; results: StepResult[]; passed: boolean };
 
 /** Progress is read once for all the pages, so a result shows on the list at once. */
 export const ProgressionPages = modePages<View_, ReturnType<typeof useProgress>>({ name: 'path' }, useProgress);
+
+/** Said before every high level (2026-12-22), after the advice of the US voice health institute, NIDCD. */
+const STRAIN = 'This should feel easy. Stop if your throat is tight, hoarse or tired.';
+
+/** "1 note", "5 notes": the app calls a semitone a note. */
+const notesDown = (count: number) => (count === 1 ? '1 note' : `${count} notes`);
 
 function LevelRow({
   level,
@@ -52,12 +69,13 @@ function LevelRow({
 }) {
   const passed = isPassed(progress, level);
   const open = isOpen(progress, level);
+  const waits = outOfReach(progress, level);
   const isNext = nextLevel(progress) === level;
   return (
     <View style={[styles.level, !open && styles.locked]}>
       <View style={styles.levelText}>
         <ThemedText type="smallBold" themeColor={passed ? 'text' : 'textSecondary'}>
-          {passed ? `Level ${number}, passed` : open ? `Level ${number}` : `Level ${number}, locked`}
+          {passed ? `Level ${number}, passed` : open ? `Level ${number}` : waits ? `Level ${number}, too high for now` : `Level ${number}, locked`}
         </ThemedText>
         <ThemedText style={styles.levelTitle}>{level.title}</ThemedText>
         {open && (
@@ -77,11 +95,111 @@ export default function ProgressionScreen() {
   const { progress, loaded, save } = shared;
   const [erasing, setErasing] = useState(false);
 
-  /** Start a level. From the list it opens on top; from a result it takes its place. */
+  /** Go to a page. From the list it opens on top; from any other it takes its place. */
+  const go = (to: View_) => (view.name === 'path' ? push(to) : replace(to));
+  /**
+   * Start a level. A high one opens with a word about strain, and the first
+   * high one with finding the singer's top easy note.
+   */
   const start = (level: Level) => {
-    if (view.name === 'path') push({ name: 'singing', level });
-    else replace({ name: 'singing', level });
+    if (!level.high) go({ name: 'singing', level });
+    else if (progress.top === null) go({ name: 'top', then: level, missed: false });
+    else go({ name: 'ready', level });
   };
+  const top = ceiling(progress);
+
+  if (view.name === 'top') {
+    return (
+      <Screen
+        title={view.missed ? 'Not caught' : 'Your top easy note'}
+        subtitle={
+          view.missed
+            ? 'The app needs a note above your home note, held for a second, both times.'
+            : 'The high levels stop below the highest note that feels easy to you. Find it first.'
+        }>
+        <Card>
+          <Label>Twice, about 10 seconds each</Label>
+          <ThemedText themeColor="textSecondary">
+            Start on an easy &quot;ah&quot;. Slide up gently. Hold the last note that still feels easy for a second or
+            two, then go quiet. Do not push for a higher one: the lower of your two tries is the one that counts.
+          </ThemedText>
+          <ThemedText>{STRAIN}</ThemedText>
+          <Button
+            primary
+            label={view.missed ? 'Try again' : 'Start'}
+            onPress={() => replace({ name: 'finding', then: view.then })}
+          />
+        </Card>
+        <Button label="Not today" onPress={back} />
+      </Screen>
+    );
+  }
+
+  if (view.name === 'finding') {
+    return (
+      <Screen title="Slide up" subtitle={STRAIN}>
+        <ExercisePlayer
+          steps={reachSteps(progress.home ?? 0)}
+          onDone={(results) => {
+            const found = foundTop(results, progress.home ?? 0);
+            if (found === null) {
+              replace({ name: 'top', then: view.then, missed: true });
+              return;
+            }
+            save({ ...progress, top: found });
+            replace({ name: 'found', then: view.then });
+          }}
+          onQuit={back}
+        />
+      </Screen>
+    );
+  }
+
+  if (view.name === 'found' && progress.top !== null && top !== null) {
+    const { then } = view;
+    const waits = then !== null && outOfReach(progress, then);
+    return (
+      <Screen title="Found it" subtitle="The highest note you held both times.">
+        <Card>
+          <Label>Your top easy note</Label>
+          <ThemedText type="subtitle">{noteName(progress.top)}</ThemedText>
+          <ThemedText themeColor="textSecondary">
+            {`No level will ask for a note above ${noteName(top)}. Measure again whenever you like: that is the only way the limit moves.`}
+          </ThemedText>
+          {waits && (
+            <ThemedText>{`${then.title} needs more room than that, so it waits. The other levels do not wait for it.`}</ThemedText>
+          )}
+        </Card>
+        {then !== null && !waits && (
+          <Button primary label={`Next: ${then.title}`} onPress={() => start(then)} />
+        )}
+        <Button primary={then === null || waits} label="All levels" onPress={toFirst} />
+      </Screen>
+    );
+  }
+
+  if (view.name === 'ready') {
+    const { level } = view;
+    const shift = levelShift(progress, level);
+    return (
+      <Screen title={level.title} subtitle={level.task}>
+        <Card>
+          <Label>Before you start</Label>
+          <ThemedText>{STRAIN}</ThemedText>
+          <ThemedText themeColor="textSecondary">
+            {`${
+              shift > 0
+                ? `This level is set ${notesDown(shift)} lower for you, so it stays`
+                : 'This level stays'
+            } below your top easy note, ${noteName(progress.top ?? 0)}.`}
+          </ThemedText>
+          <Button primary label="Start" onPress={() => replace({ name: 'singing', level })} />
+        </Card>
+        <Button label="Measure my top note again" onPress={() => replace({ name: 'top', then: level, missed: false })} />
+        <Button label="Not today" onPress={back} />
+      </Screen>
+    );
+  }
 
   if (view.name === 'singing') {
     const { level } = view;
@@ -102,6 +220,7 @@ export default function ProgressionScreen() {
   if (view.name === 'result') {
     const { level, results, passed } = view;
     const upNext = nextLevel(progress);
+    const lower = !passed && level.high ? easierLevel(progress, level) : null;
     const foundHome = level.id === 'home' && passed && progress.home !== null;
     return (
       <Screen
@@ -126,7 +245,14 @@ export default function ProgressionScreen() {
         {passed && upNext !== null && (
           <Button primary label={`Next: ${upNext.title}`} onPress={() => start(upNext)} />
         )}
-        <Button primary={!passed} label="Try it again" onPress={() => start(level)} />
+        {!passed && level.high && (
+          <Card>
+            <Label>How does your throat feel?</Label>
+            <ThemedText>If it is tight, hoarse or tired, stop for today. If it feels fine, sing something lower first.</ThemedText>
+            {lower !== null && <Button primary label={`Go lower: ${lower.title}`} onPress={() => start(lower)} />}
+          </Card>
+        )}
+        <Button primary={!passed && lower === null} label="Try it again" onPress={() => start(level)} />
         <Button label="All levels" onPress={toFirst} />
       </Screen>
     );
@@ -137,7 +263,7 @@ export default function ProgressionScreen() {
     <Screen
       back
       title="Progression"
-      subtitle="Fifteen levels from your first note, easy to hard. Each trains one thing and opens the next.">
+      subtitle="Eighteen levels from your first note, easy to hard. Each trains one thing and opens the next.">
       {!loaded ? (
         <ThemedText themeColor="textSecondary">Loading your progress.</ThemedText>
       ) : (
@@ -156,6 +282,16 @@ export default function ProgressionScreen() {
               />
             ))}
           </Card>
+
+          {progress.home !== null && progress.top !== null && top !== null && (
+            <Card>
+              <Label>{`Top easy note ${noteName(progress.top)}`}</Label>
+              <ThemedText themeColor="textSecondary">
+                {`No level goes above ${noteName(top)}. If high notes have become easier, or harder, measure again.`}
+              </ThemedText>
+              <Button label="Measure again" onPress={() => push({ name: 'top', then: null, missed: false })} />
+            </Card>
+          )}
 
           <Card>
             <Label>Achievements</Label>
@@ -196,7 +332,7 @@ export default function ProgressionScreen() {
           {erasing && (
             <Card>
               <ThemedText>
-                Erase your home note, passed levels and achievements? This cannot be undone.
+                Erase your home note, top easy note, passed levels and achievements? This cannot be undone.
               </ThemedText>
               <Button
                 label="Yes, erase my progress"
