@@ -223,9 +223,9 @@ export const SLIDE_WAIT_MS = 3000;
 export const VOICE_GAP_MS = 300;
 /**
  * In a run of separate notes, how long the voice gets to settle on each new
- * note. A sung note starts with a short scoop before the pitch is steady: in
- * Dai and Dixon's 2016 study of 18,572 sung notes, most of those unsteady
- * starts lasted longer than 0.2 seconds. So for the first 0.2 seconds of a
+ * note. A voice can scoop into a note before the pitch is steady. The 0.2
+ * seconds is a choice, not a finding: the nearest study (Dai and Dixon 2016)
+ * timed notes that were given a glide, not plain ones. For that first part of a
  * note, a reading that is off the note is left out of the score. A reading
  * that is already on the note still counts.
  */

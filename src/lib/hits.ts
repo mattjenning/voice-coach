@@ -56,7 +56,7 @@ export const HIT_LEVELS: Record<
   /**
    * Eight notes, jumps of up to four, any direction, across the octave. 0.4 to 1.3 seconds each.
    * Matthew set 0.3 to 1.3 on 2026-11-23 and raised the shortest to 0.4 on 2026-11-25: a sung
-   * note's scoop at the start lasts nearly 0.3 seconds, so 0.3 was hard to score fairly.
+   * note's scoop at the start can last nearly 0.3 seconds, so 0.3 was hard to score fairly.
    */
   hard: { notes: 8, shortestMs: 400, longestMs: 1300, span: 8, maxJump: 4, turns: Infinity },
 };
